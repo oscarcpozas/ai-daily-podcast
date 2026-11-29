@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
+
 import httpx2
 import pytest
 from mcp import types
 
 from daily_podcast.aixy import AixyToolError, AixyTools
-from daily_podcast.aixy.mcp import EXECUTE, SEARCH
+from daily_podcast.aixy.mcp import EXECUTE, SEARCH, parse_actions
 from daily_podcast.config import Settings
 
 
@@ -32,6 +34,18 @@ def tools_with(session: ScriptedSession) -> AixyTools:
     tools = AixyTools(Settings(), session=session)  # type: ignore[arg-type]
     tools.retry_delays = (0, 0, 0)
     return tools
+
+
+def test_parse_actions_keeps_name_only_catalog_stubs():
+    """A drifted catalog lists actions with just a name; discovery must still see them."""
+    listing = json.dumps({"tools": [{"name": "elevenlabs.creative_generate_speech"}]})
+    actions = parse_actions(listing)
+    assert [a.name for a in actions] == ["elevenlabs.creative_generate_speech"]
+
+
+def test_parse_actions_ignores_names_that_are_not_actions():
+    listing = json.dumps({"count": 3, "tools": [{"name": "search"}]})
+    assert parse_actions(listing) == []
 
 
 async def test_discovery_is_retried_while_aixy_reports_a_transient_state():

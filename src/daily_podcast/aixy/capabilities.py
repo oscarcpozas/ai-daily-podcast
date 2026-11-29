@@ -45,11 +45,13 @@ async def resolve_action(
     *,
     query: str,
     provider: str | None = None,
+    fallback_queries: tuple[str, ...] = (),
 ) -> str:
     """The action Aixy exposes for a capability, preferring the names this code knows.
 
     Discovery has the last word: if the provider renamed or re-exposed its actions, the one that
-    answers the capability is used instead of failing on a stale hardcoded name.
+    answers the capability is used instead of failing on a stale hardcoded name. The primary
+    query can also stop matching as the catalog index drifts, so shorter fallbacks follow it.
     """
     for name in candidates:
         try:
@@ -59,11 +61,13 @@ async def resolve_action(
             continue
         return name
 
-    for action in await tools.search(query, provider=provider, limit=5):
-        if provider is None or action.provider.lower() == provider.lower():
-            log.info("Using the discovered action %s for %r", action.name, query)
-            return action.name
+    for search_query in (query, *fallback_queries):
+        for action in await tools.search(search_query, provider=provider, limit=5):
+            if provider is None or action.provider.lower() == provider.lower():
+                log.info("Using the discovered action %s for %r", action.name, search_query)
+                return action.name
+    queries = ", ".join(repr(q) for q in (query, *fallback_queries))
     raise AixyToolError(
-        f"Aixy exposes no action for {query!r} (tried {', '.join(candidates)}). "
+        f"Aixy exposes no action for {queries} (tried {', '.join(candidates)}). "
         "Check the connector in Aixy."
     )

@@ -121,8 +121,11 @@ def parse_actions(text: str) -> list[Action]:
         if not isinstance(node, dict):
             return
         name = node.get("name")
+        # A bare "provider.action" name is still an action: the catalog sometimes lists entries
+        # with no description or schema, and discovery must not drop them (drifted indexes have
+        # returned nothing but stubs).
         if isinstance(name, str) and (
-            "description" in node or any(k in node for k in _SCHEMA_KEYS)
+            "description" in node or any(k in node for k in _SCHEMA_KEYS) or "." in name
         ):
             schema = next((node[k] for k in _SCHEMA_KEYS if isinstance(node.get(k), dict)), None)
             previous = found.get(name)

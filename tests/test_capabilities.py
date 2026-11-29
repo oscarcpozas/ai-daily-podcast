@@ -28,9 +28,11 @@ class GatewayFake:
         actions: list[Action] | None = None,
         *,
         described: tuple[str, ...] = (),
+        search_by_query: dict[str, list[Action]] | None = None,
     ) -> None:
         self.actions = actions or []
         self.described = set(described)
+        self.search_by_query = search_by_query or {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def helper(self, name: str) -> types.Tool:
@@ -53,6 +55,8 @@ class GatewayFake:
         limit: int = 5,
     ) -> list[Action]:
         self.calls.append((SEARCH, {"query": query, "provider": provider, "category": category}))
+        if query in self.search_by_query:
+            return self.search_by_query[query]
         return self.actions
 
     async def describe(self, name: str) -> Action:
@@ -155,6 +159,25 @@ async def test_resolve_action_falls_back_to_what_the_connector_exposes():
         tools, ("elevenlabs.creative_generate_speech",), query="speech", provider="elevenlabs"
     )
     assert name == "elevenlabs.text_to_speech"
+
+
+async def test_resolve_action_falls_back_to_shorter_queries_when_the_index_drifted():
+    """The primary phrasing can stop matching the catalog's search index at any time."""
+    tools = GatewayFake(search_by_query={"speech": [Action("elevenlabs.creative_generate_speech")]})
+    name = await resolve_action(
+        tools,
+        ("elevenlabs.creative_generate_speech",),
+        query="generate speech audio from a text prompt with a voice",
+        provider="elevenlabs",
+        fallback_queries=("text to speech", "speech"),
+    )
+    assert name == "elevenlabs.creative_generate_speech"
+    queries = [call[1]["query"] for call in tools.calls if call[0] == SEARCH]
+    assert queries == [
+        "generate speech audio from a text prompt with a voice",
+        "text to speech",
+        "speech",
+    ]
 
 
 async def test_resolve_action_fails_with_an_actionable_message():
