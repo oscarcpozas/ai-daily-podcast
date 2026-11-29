@@ -37,6 +37,9 @@ class Settings:
     output_dir: Path = Path("out")
     concurrency: int = 5
     tool_result_max_chars: int = 40_000
+    max_tokens: int | None = None
+    """Floor for every request's completion budget. Reasoning routing targets need the room;
+    non-reasoning ones are unaffected because the cap never forces a reply that long."""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -72,6 +75,9 @@ class Settings:
             show_name=get("PODCAST_NAME") or "AI Daily Podcast",
             sources_file=Path(get("PODCAST_SOURCES") or "sources.toml"),
             output_dir=Path(get("PODCAST_OUTPUT_DIR") or "out"),
+            max_tokens=(
+                get_int("AIXY_MAX_TOKENS", 0, minimum=1) if get("AIXY_MAX_TOKENS") else None
+            ),
             concurrency=get_int("PODCAST_CONCURRENCY", 5),
             tool_result_max_chars=get_int("TOOL_RESULT_MAX_CHARS", 40_000, minimum=1000),
         )

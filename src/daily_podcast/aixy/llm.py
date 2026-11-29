@@ -80,6 +80,7 @@ class AixyLLM:
         self.session_id = session_id
         self.usage = UsageStats()
         self._client = client
+        self._settings = settings
 
     async def chat(
         self,
@@ -92,8 +93,15 @@ class AixyLLM:
         kwargs: dict[str, Any] = {}
         if tools:
             kwargs["tools"] = tools
-        if max_tokens:
-            kwargs["max_tokens"] = max_tokens
+        # Reasoning routing targets spend the budget on reasoning_content before they answer:
+        # a stage's own cap is a floor-raising suggestion once AIXY_MAX_TOKENS is set, never a
+        # cut — the cap only bounds the answer, it does not force one that long.
+        budget = max_tokens or 0
+        if self._settings.max_tokens:
+            budget = max(budget, self._settings.max_tokens)
+        if budget:
+            kwargs["max_tokens"] = budget
+            max_tokens = budget
         try:
             # Plain dicts keep the agent loop provider-agnostic (e.g. reasoning_content echoes).
             response = await self._client.chat.completions.create(
