@@ -179,14 +179,34 @@ def doctor(
     async def probe() -> None:
         if settings.aixy_api_key and ping:
             llm = AixyLLM(settings, session_id="doctor")
+            messages = [{"role": "user", "content": "Reply with OK."}]
             try:
-                message = await llm.chat(
-                    [{"role": "user", "content": "Reply with OK."}], max_tokens=10
-                )
+                message = await llm.chat(messages, max_tokens=256)
+            except AixyInferenceError as exc:
+                if "on reasoning" not in str(exc):
+                    check(f"model {settings.model}", False, str(exc))
+                    return
+                # The route settled on a reasoning target: that is a working route, it just
+                # needs room to think before it answers. Probe again with that room.
+                room = settings.max_tokens or 4096
+                try:
+                    message = await llm.chat(messages, max_tokens=room)
+                except (AixyInferenceError, PodcastError) as retry_exc:
+                    check(f"model {settings.model}", False, str(retry_exc))
+                    return
                 resolved = ", ".join(llm.usage.models) or "?"
-                check(f"model {settings.model}", True, f"→ {resolved}: {message.content!r}")
-            except (AixyInferenceError, PodcastError) as exc:
+                check(
+                    f"model {settings.model}",
+                    True,
+                    f"→ {resolved}: {message.content!r} "
+                    f"(reasoning target; it needs AIXY_MAX_TOKENS ≥ {room})",
+                )
+                return
+            except PodcastError as exc:
                 check(f"model {settings.model}", False, str(exc))
+                return
+            resolved = ", ".join(llm.usage.models) or "?"
+            check(f"model {settings.model}", True, f"→ {resolved}: {message.content!r}")
         if settings.aixy_mcp_token:
             try:
                 async with AixyTools(settings) as tools:

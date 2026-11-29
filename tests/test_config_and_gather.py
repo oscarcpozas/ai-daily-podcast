@@ -116,3 +116,13 @@ def test_an_invalid_classification_is_dropped_but_the_article_is_kept():
     }
     accepted, _ = _accept_articles(RTVE, DAY, raw)
     assert accepted[0].classification is None  # the classify stage will redo it
+
+
+def test_max_tokens_is_optional_and_validated(monkeypatch):
+    monkeypatch.delenv("AIXY_MAX_TOKENS", raising=False)
+    assert Settings.from_env().max_tokens is None
+    monkeypatch.setenv("AIXY_MAX_TOKENS", "4000")
+    assert Settings.from_env().max_tokens == 4000
+    monkeypatch.setenv("AIXY_MAX_TOKENS", "lots")
+    with pytest.raises(ConfigError, match="AIXY_MAX_TOKENS"):
+        Settings.from_env()
