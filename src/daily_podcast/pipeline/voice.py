@@ -105,7 +105,11 @@ async def choose_voice(llm: AixyLLM, tools: AixyTools, settings: Settings) -> Vo
     if settings.voice_id:
         return Voice(voice_id=settings.voice_id, reason="ELEVENLABS_VOICE_ID")
     list_voices = await resolve_action(
-        tools, (LIST_VOICES,), query=VOICES_QUERY, provider=settings.tts_provider
+        tools,
+        (LIST_VOICES,),
+        query=VOICES_QUERY,
+        provider=settings.tts_provider,
+        fallback_queries=("list voices",),
     )
 
     async def submit(arguments: dict[str, Any]) -> Voice:
@@ -303,10 +307,18 @@ async def synthesize(
     # Aixy ties execution to actions selected by discovery in the same MCP session, and the names
     # the connector exposes are resolved here rather than assumed.
     generate = await resolve_action(
-        tools, (GENERATE_SPEECH,), query=GENERATE_QUERY, provider=settings.tts_provider
+        tools,
+        (GENERATE_SPEECH,),
+        query=GENERATE_QUERY,
+        provider=settings.tts_provider,
+        fallback_queries=("text to speech", "speech"),
     )
     status = await resolve_action(
-        tools, (RUN_STATUS,), query=STATUS_QUERY, provider=settings.tts_provider
+        tools,
+        (RUN_STATUS,),
+        query=STATUS_QUERY,
+        provider=settings.tts_provider,
+        fallback_queries=("speech generation status",),
     )
     if (generate, status) != (GENERATE_SPEECH, RUN_STATUS):
         log.info("ElevenLabs exposes %s / %s", generate, status)
