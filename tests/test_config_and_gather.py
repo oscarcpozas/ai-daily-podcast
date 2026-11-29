@@ -41,9 +41,19 @@ def test_the_web_provider_is_optional_and_discovered_by_default():
     assert Settings.from_env({"AIXY_WEB_PROVIDER": "exa"}).web_provider == "exa"
 
 
-def test_the_speech_provider_is_configurable_but_defaults_to_elevenlabs():
-    assert Settings.from_env({}).tts_provider == "elevenlabs"
+def test_the_speech_provider_and_model_are_discovered_unless_pinned():
+    settings = Settings.from_env({})
+    assert settings.tts_provider is None
+    assert settings.tts_model is None
     assert Settings.from_env({"AIXY_TTS_PROVIDER": "cartesia"}).tts_provider == "cartesia"
+    assert Settings.from_env({"SPEECH_MODEL": "m1"}).tts_model == "m1"
+    assert Settings.from_env({"SPEECH_VOICE_ID": "v1"}).voice_id == "v1"
+
+
+def test_the_old_elevenlabs_variable_names_still_work_as_aliases():
+    settings = Settings.from_env({"ELEVENLABS_MODEL": "eleven_v3", "ELEVENLABS_VOICE_ID": "v1"})
+    assert settings.tts_model == "eleven_v3"
+    assert settings.voice_id == "v1"
 
 
 @pytest.mark.parametrize(

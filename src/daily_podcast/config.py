@@ -27,10 +27,11 @@ class Settings:
     model: str = DEFAULT_MODEL
     web_provider: str | None = None
     """Provider used to read the web. Empty: whatever Aixy discovers (Exa, TinyFish…)."""
-    tts_provider: str = "elevenlabs"
-    """Connector that serves speech. A deployment choice, not a code constant."""
+    tts_provider: str | None = None
+    """Pin the speech connector. Empty: Aixy's discovery picks whichever provider serves speech."""
     voice_id: str | None = None
-    tts_model: str = "eleven_v3"
+    tts_model: str | None = None
+    """Pin the speech model. Empty: the discovered action's own default or first offered model."""
     tts_chunk_chars: int = 4500
     show_name: str = "AI Daily Podcast"
     sources_file: Path = Path("sources.toml")
@@ -68,9 +69,10 @@ class Settings:
             aixy_mcp_url=get("AIXY_MCP_URL") or DEFAULT_MCP_URL,
             model=get("AIXY_MODEL") or DEFAULT_MODEL,
             web_provider=get("AIXY_WEB_PROVIDER"),
-            tts_provider=get("AIXY_TTS_PROVIDER") or "elevenlabs",
-            voice_id=get("ELEVENLABS_VOICE_ID"),
-            tts_model=get("ELEVENLABS_MODEL") or "eleven_v3",
+            tts_provider=get("AIXY_TTS_PROVIDER"),
+            # SPEECH_* are the generic names; the ELEVENLABS_* ones keep working as aliases.
+            voice_id=get("SPEECH_VOICE_ID") or get("ELEVENLABS_VOICE_ID"),
+            tts_model=get("SPEECH_MODEL") or get("ELEVENLABS_MODEL"),
             tts_chunk_chars=get_int("TTS_CHUNK_CHARS", 4500, minimum=200),
             show_name=get("PODCAST_NAME") or "AI Daily Podcast",
             sources_file=Path(get("PODCAST_SOURCES") or "sources.toml"),

@@ -1,4 +1,4 @@
-"""Stage 4 — script: write the episode for ElevenLabs, with audio tags."""
+"""Stage 4 — script: write the episode to be read aloud, with audio tags."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def build_brief(selection: Selection, day: date) -> str:
 
 
 def clean_script(script: Script) -> Script:
-    """Strip anything ElevenLabs v3 would read aloud instead of performing (SSML, Markdown)."""
+    """Strip anything a speech engine would read aloud instead of performing (SSML, Markdown)."""
     segments = [
         ScriptSegment(kind=s.kind, text=sanitize_for_tts(s.text), story_url=s.story_url)
         for s in script.segments
@@ -54,7 +54,6 @@ async def write_script(
     system = render(
         "script",
         show_name=settings.show_name,
-        tts_model=settings.tts_model,
         today=spanish_date(day),
         segment_chars=min(settings.tts_chunk_chars, 1500),
         target_words=WORDS_OVERHEAD + WORDS_PER_STORY * story_count,

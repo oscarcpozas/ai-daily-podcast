@@ -1,8 +1,8 @@
 """What the pipeline may use, discovered from Aixy at runtime.
 
-No provider is named here. The pipeline asks Aixy which connected provider fulfils a capability
-(reading a web page, searching the web, listing voices) and works with whatever answers, so a
-connector can be swapped in Aixy — Exa for TinyFish, or a different speech provider — without
+No provider or action is named here. The pipeline describes the capability it needs (reading a
+web page, generating speech, listing voices) and Aixy's discovery picks whichever connected
+provider serves it, so a connector can be swapped — or go down and be replaced — in Aixy without
 touching this code. The agent still discovers actions itself; these helpers only scope what it
 is allowed to run.
 """
@@ -41,33 +41,37 @@ async def web_providers(tools: AixyTools, *, limit: int = 10) -> frozenset[str]:
 
 async def resolve_action(
     tools: AixyTools,
-    candidates: tuple[str, ...],
     *,
     query: str,
     provider: str | None = None,
     fallback_queries: tuple[str, ...] = (),
-) -> str:
-    """The action Aixy exposes for a capability, preferring the names this code knows.
+    intent: tuple[str, ...] = (),
+    exclude: tuple[str, ...] = (),
+) -> Action:
+    """The action Aixy chooses for a capability, with no tool name assumed.
 
-    Discovery has the last word: if the provider renamed or re-exposed its actions, the one that
-    answers the capability is used instead of failing on a stale hardcoded name. The primary
-    query can also stop matching as the catalog index drifts, so shorter fallbacks follow it.
+    Aixy's semantic search is the contract: the best-matching connected action for the query,
+    optionally pinned to one provider. ``intent`` keeps only actions whose name or description
+    mentions the capability (e.g. "speech"), and ``exclude`` drops adjacent-but-different ones
+    (e.g. "transcribe") — capability words, never tool names. ``fallback_queries`` cover the
+    catalog index drifting or returning unrelated neighbours for a phrasing.
     """
-    for name in candidates:
-        try:
-            await tools.describe(name)
-        except AixyToolError as exc:
-            log.info("%s is not in the Aixy catalog (%s); discovering instead", name, exc)
-            continue
-        return name
-
     for search_query in (query, *fallback_queries):
         for action in await tools.search(search_query, provider=provider, limit=5):
-            if provider is None or action.provider.lower() == provider.lower():
-                log.info("Using the discovered action %s for %r", action.name, search_query)
-                return action.name
+            if provider is not None and action.provider.lower() != provider.lower():
+                continue
+            # Names use underscores ("generate_speech"); intent phrases use spaces.
+            raw = f"{action.name} {action.description}".lower()
+            haystack = raw.replace("_", " ").replace("-", " ")
+            if intent and not any(word in haystack for word in intent):
+                continue
+            if any(word in haystack for word in exclude):
+                continue
+            log.info("Using the discovered action %s for %r", action.name, search_query)
+            return action
     queries = ", ".join(repr(q) for q in (query, *fallback_queries))
     raise AixyToolError(
-        f"Aixy exposes no action for {queries} (tried {', '.join(candidates)}). "
-        "Check the connector in Aixy."
+        f"Aixy exposes no action for {queries}"
+        + (f" from {provider}" if provider else "")
+        + ". The provider may be unavailable right now, or none is connected: check Aixy."
     )
