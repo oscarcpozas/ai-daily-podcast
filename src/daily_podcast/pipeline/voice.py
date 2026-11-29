@@ -1,17 +1,20 @@
-"""Stage 5 — voice: ElevenLabs text-to-speech through Aixy MCP.
+"""Stage 5 — voice: text-to-speech through Aixy MCP, on whichever provider Aixy chooses.
 
-ElevenLabs' creative API is asynchronous: ``creative_generate_speech`` starts a run on a flow
-and ``creative_get_flow_run_status`` reports when its audio is ready. Generation spends credits
-and must never be retried blindly, so every started job is checkpointed before polling: an
-interrupted run resumes by polling the same job instead of paying for a new one.
+No connector is named here. The stage describes the capability ("generate speech from this
+text") and Aixy's discovery returns the action that serves it — ElevenLabs today, anything else
+tomorrow. Speech generation is asynchronous: a generate action starts a run and a status action
+reports when its audio is ready. Generation spends credits and must never be retried blindly,
+so every started job is checkpointed before polling: an interrupted run resumes by polling the
+same job instead of paying for a new one.
 
 The only model call in this stage is choosing a voice (once, then cached), done by a small agent
-that may browse ElevenLabs' voice library but is not allowed to generate anything.
+that may browse the provider's voice library but is not allowed to generate anything.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -33,6 +36,7 @@ from daily_podcast.aixy import (
 )
 from daily_podcast.aixy.agent import gateway_tools
 from daily_podcast.aixy.capabilities import resolve_action
+from daily_podcast.aixy.mcp import Action
 from daily_podcast.config import Settings
 from daily_podcast.errors import CheckpointError, PodcastError
 from daily_podcast.models import AudioChunk, AudioManifest, Script
@@ -42,14 +46,24 @@ from daily_podcast.workspace import atomic_write
 
 log = logging.getLogger(__name__)
 
-PROVIDER = "elevenlabs"  # default connector name; overridden by AIXY_TTS_PROVIDER
-# Known names, preferred when the connector exposes them; discovery takes over when it does not.
-GENERATE_SPEECH = "elevenlabs.creative_generate_speech"
-RUN_STATUS = "elevenlabs.creative_get_flow_run_status"
-LIST_VOICES = "elevenlabs.creative_list_voices"
+# Capabilities, not tools: Aixy decides which connected provider serves each of these.
 GENERATE_QUERY = "generate speech audio from a text prompt with a voice"
 STATUS_QUERY = "check the status of a running speech generation job"
 VOICES_QUERY = "list the available text-to-speech voices"
+#: Phrases that mean text-to-speech generation, in any provider's wording — never a tool name.
+#: Looser words like "audio" are not enough: a narrated slide deck is not a speech engine.
+SPEECH_INTENT = (
+    "text to speech",
+    "text-to-speech",
+    "generate speech",
+    "generates speech",
+    "speech generation",
+    "synthesize speech",
+    "synthesise speech",
+    "tts",
+)
+#: Speech-to-text is the opposite direction; the search index ranks it next to generation.
+SPEECH_EXCLUDE = ("transcribe", "recognition")
 
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac")
 POLL_TIMEOUT_SECONDS = 15 * 60
@@ -65,7 +79,7 @@ class VoiceError(PodcastError):
 
 
 class SpeechFailedError(VoiceError):
-    """ElevenLabs reported the generation as failed; its job must not be polled again."""
+    """The provider reported the generation as failed; its job must not be polled again."""
 
 
 class Voice(BaseModel):
@@ -90,7 +104,7 @@ def fingerprint(text: str, *, voice_id: str, model_id: str) -> str:
 CHOOSE_VOICE: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "voice_id": {"type": "string", "description": "voice_id exactly as listed by ElevenLabs."},
+        "voice_id": {"type": "string", "description": "voice_id exactly as the provider lists it."},
         "name": {"type": "string"},
         "reason": {"type": "string", "description": "One sentence on why it fits."},
     },
@@ -101,16 +115,32 @@ CHOOSE_VOICE: dict[str, Any] = {
 # --- choosing a voice -------------------------------------------------------------------------
 
 
+async def discover_speech_action(tools: AixyTools, settings: Settings) -> Action:
+    """The action that generates speech, chosen by Aixy. No provider name is assumed."""
+    return await resolve_action(
+        tools,
+        query=GENERATE_QUERY,
+        provider=settings.tts_provider,
+        fallback_queries=("text to speech", "speech"),
+        intent=SPEECH_INTENT,
+        exclude=SPEECH_EXCLUDE,
+    )
+
+
 async def choose_voice(llm: AixyLLM, tools: AixyTools, settings: Settings) -> Voice:
     if settings.voice_id:
-        return Voice(voice_id=settings.voice_id, reason="ELEVENLABS_VOICE_ID")
-    list_voices = await resolve_action(
+        return Voice(voice_id=settings.voice_id, reason="SPEECH_VOICE_ID")
+    # The voice must belong to whoever will speak it: discover the generator first.
+    generate = await discover_speech_action(tools, settings)
+    provider = settings.tts_provider or generate.provider
+    list_voices_action = await resolve_action(
         tools,
-        (LIST_VOICES,),
         query=VOICES_QUERY,
-        provider=settings.tts_provider,
+        provider=provider,
         fallback_queries=("list voices",),
+        intent=("voice",),
     )
+    list_voices = list_voices_action.name
 
     async def submit(arguments: dict[str, Any]) -> Voice:
         try:
@@ -125,7 +155,7 @@ async def choose_voice(llm: AixyLLM, tools: AixyTools, settings: Settings) -> Vo
         tools=[
             *gateway_tools(
                 tools,
-                provider=settings.tts_provider,
+                provider=provider,
                 max_chars=settings.tool_result_max_chars,
                 allowed_actions={list_voices},
             ),
@@ -141,7 +171,7 @@ async def choose_voice(llm: AixyLLM, tools: AixyTools, settings: Settings) -> Vo
     )
 
 
-# --- reading ElevenLabs responses -------------------------------------------------------------
+# --- reading the provider's responses ---------------------------------------------------------
 
 
 def _payload(output: ToolOutput) -> Any:
@@ -172,14 +202,14 @@ def find_key(data: Any, key: str) -> Any:
 
 def parse_job(output: ToolOutput, *, index: int, fingerprint: str) -> SpeechJob:
     if output.is_error:
-        raise VoiceError(f"ElevenLabs refused the generation: {output.text[:500]}")
+        raise VoiceError(f"The speech provider refused the generation: {output.text[:500]}")
     data = _payload(output)
     flow_id = find_key(data, "flow_id")
     session_ids = find_key(data, "session_ids")
     if isinstance(session_ids, str):
         session_ids = [session_ids]
     if not flow_id or not session_ids:
-        raise VoiceError(f"Unexpected ElevenLabs reply, no flow/session ids: {output.text[:500]}")
+        raise VoiceError(f"Unexpected speech reply, no flow/session ids: {output.text[:500]}")
     return SpeechJob(
         index=index, fingerprint=fingerprint, flow_id=str(flow_id), session_ids=session_ids
     )
@@ -223,7 +253,7 @@ async def audio_from_output(http: httpx2.AsyncClient, output: ToolOutput) -> byt
 
 
 async def wait_for_audio(
-    tools: AixyTools, http: httpx2.AsyncClient, job: SpeechJob, *, action: str = RUN_STATUS
+    tools: AixyTools, http: httpx2.AsyncClient, job: SpeechJob, *, action: str
 ) -> bytes:
     deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
     errors = 0
@@ -245,7 +275,7 @@ async def wait_for_audio(
         errors = 0
         data = _payload(output)
         if find_key(data, "has_failures") is True:
-            raise SpeechFailedError(f"ElevenLabs failed chunk {job.index}: {output.text[:500]}")
+            raise SpeechFailedError(f"The provider failed chunk {job.index}: {output.text[:500]}")
         if find_key(data, "all_completed") is True:
             return await audio_from_output(http, output)
         if time.monotonic() > deadline:
@@ -296,6 +326,55 @@ def _part_name(index: int, print_: str) -> str:
     return f"part-{index:03d}-{print_[:8]}.mp3"
 
 
+# --- arguments named by the discovered action, not by one provider ------------------------------
+
+_MODEL_KEYS = ("model_id", "model", "modelId")
+_TEXT_KEYS = ("prompt", "text", "input", "input_text")
+_VOICE_KEYS = ("voice_id", "voice", "speaker_id")
+
+
+def model_for_action(action: Action, settings: Settings) -> str | None:
+    """The speech model: an explicit pin wins, otherwise whatever the action itself offers."""
+    if settings.tts_model:
+        return settings.tts_model
+    properties = (action.input_schema or {}).get("properties", {})
+    for key in _MODEL_KEYS:
+        spec = properties.get(key)
+        if not isinstance(spec, dict):
+            continue
+        if spec.get("default"):
+            return str(spec["default"])
+        enum = spec.get("enum")
+        if isinstance(enum, list) and enum:
+            return str(enum[0])
+    return None
+
+
+def speech_arguments(
+    action: Action,
+    *,
+    text: str,
+    voice_id: str,
+    model_id: str | None,
+    flow_id: str | None = None,
+) -> dict[str, Any]:
+    """Arguments named as the discovered action expects, never as one provider names them."""
+    properties = (action.input_schema or {}).get("properties", {})
+    text_key = next((k for k in _TEXT_KEYS if k in properties), "prompt")
+    voice_key = next((k for k in _VOICE_KEYS if k in properties), "voice_id")
+    arguments: dict[str, Any] = {text_key: text, voice_key: voice_id}
+    model_key = next((k for k in _MODEL_KEYS if k in properties), "model_id")
+    if model_id:
+        arguments[model_key] = model_id
+    if "generations_count" in properties:
+        arguments["generations_count"] = 1  # one take per chunk: another take is another charge
+    if flow_id:
+        arguments["flow_id"] = flow_id
+    if properties:  # a known schema tells us exactly which parameters exist
+        arguments = {k: v for k, v in arguments.items() if k in properties}
+    return arguments
+
+
 async def synthesize(
     tools: AixyTools,
     script: Script,
@@ -304,24 +383,31 @@ async def synthesize(
     audio_dir: Path,
     settings: Settings,
 ) -> AudioManifest:
-    # Aixy ties execution to actions selected by discovery in the same MCP session, and the names
-    # the connector exposes are resolved here rather than assumed.
-    generate = await resolve_action(
-        tools,
-        (GENERATE_SPEECH,),
-        query=GENERATE_QUERY,
-        provider=settings.tts_provider,
-        fallback_queries=("text to speech", "speech"),
-    )
+    # Aixy ties execution to actions selected by discovery in the same MCP session. Which
+    # provider serves speech is Aixy's decision, not a name written here.
+    generate_action = await discover_speech_action(tools, settings)
+    # One provider per episode: the status action must belong to whoever serves the generation.
+    provider = settings.tts_provider or generate_action.provider
     status = await resolve_action(
         tools,
-        (RUN_STATUS,),
         query=STATUS_QUERY,
-        provider=settings.tts_provider,
+        provider=provider,
         fallback_queries=("speech generation status",),
+        intent=("status",),
     )
-    if (generate, status) != (GENERATE_SPEECH, RUN_STATUS):
-        log.info("ElevenLabs exposes %s / %s", generate, status)
+    if generate_action.input_schema is None:
+        # The schema is a bonus; without it the provider reports missing parameters itself.
+        with contextlib.suppress(AixyToolError):
+            generate_action = await tools.describe(generate_action.name)
+    model_id = model_for_action(generate_action, settings)
+    generate = generate_action.name
+    log.info(
+        "Speech via %s / %s (provider %s, model %s)",
+        generate,
+        status.name,
+        provider,
+        model_id or "the provider's default",
+    )
 
     jobs_file = audio_dir / "jobs.json"
     jobs = load_jobs(jobs_file)
@@ -331,7 +417,7 @@ async def synthesize(
 
     async with httpx2.AsyncClient(follow_redirects=True, timeout=120) as http:
         for index, text in enumerate(texts, start=1):
-            print_ = fingerprint(text, voice_id=voice.voice_id, model_id=settings.tts_model)
+            print_ = fingerprint(text, voice_id=voice.voice_id, model_id=model_id or "")
             # The file name carries the fingerprint: audio for other text or another voice is
             # never reused, and a stale part from an earlier script is simply ignored.
             target = audio_dir / _part_name(index, print_)
@@ -340,14 +426,13 @@ async def synthesize(
             else:
                 job = jobs.get(index)
                 if job is None or job.fingerprint != print_:
-                    arguments: dict[str, Any] = {
-                        "prompt": text,
-                        "model_id": settings.tts_model,
-                        "voice_id": voice.voice_id,
-                        "generations_count": 1,
-                    }
-                    if flow_id:  # keep the whole episode on one ElevenLabs canvas
-                        arguments["flow_id"] = flow_id
+                    arguments = speech_arguments(
+                        generate_action,
+                        text=text,
+                        voice_id=voice.voice_id,
+                        model_id=model_id,
+                        flow_id=flow_id,  # keep the whole episode on one canvas when supported
+                    )
                     started = await tools.execute(generate, arguments)
                     # Paid from here on: keep the raw reply in case its shape is not what
                     # parse_job expects, so the job ids are never lost.
@@ -358,9 +443,9 @@ async def synthesize(
                     save_jobs(jobs_file, jobs)  # before polling: never pay twice
                     log.info("Started chunk %d/%d (%d characters)", index, len(texts), len(text))
                 try:
-                    audio = await wait_for_audio(tools, http, job, action=status)
+                    audio = await wait_for_audio(tools, http, job, action=status.name)
                 except SpeechFailedError:
-                    # ElevenLabs gave up on this job: drop it so a rerun generates the chunk
+                    # The provider gave up on this job: drop it so a rerun generates the chunk
                     # again instead of polling the dead job forever.
                     del jobs[index]
                     save_jobs(jobs_file, jobs)
@@ -372,7 +457,7 @@ async def synthesize(
     return AudioManifest(
         action=generate,
         voice_id=voice.voice_id,
-        model_id=settings.tts_model,
+        model_id=model_id,
         flow_id=flow_id,
         chunks=chunks,
     )

@@ -98,7 +98,7 @@ export class PodcastContainer extends DurableObject<Env> {
           AIXY_MCP_TOKEN: this.env.AIXY_MCP_TOKEN,
           AIXY_MODEL: this.env.AIXY_MODEL ?? "aixy/podcast-agent",
           AIXY_WEB_PROVIDER: this.env.AIXY_WEB_PROVIDER ?? "",
-          AIXY_TTS_PROVIDER: this.env.AIXY_TTS_PROVIDER ?? "elevenlabs",
+          AIXY_TTS_PROVIDER: this.env.AIXY_TTS_PROVIDER ?? "",
           PODCAST_NAME: this.env.PODCAST_NAME ?? "AI Daily Podcast",
           PODCAST_OUTPUT_DIR: "/data/out",
         },

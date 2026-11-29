@@ -59,7 +59,7 @@ class RunOptions:
     min_relevance: int = 2
     intro: Path | None = None
     sources_filter: list[str] = field(default_factory=list)
-    regenerate_audio: bool = False  # forget generated speech: spends ElevenLabs credits
+    regenerate_audio: bool = False  # forget generated speech: spends the provider's credits
 
 
 @dataclass
@@ -248,7 +248,7 @@ class EpisodeRun:
         if self._cached(Stage.SCRIPT, Workspace.SCRIPT):
             return None
         selection = self.workspace.load(Workspace.SELECTION, Selection)
-        self.notify(Stage.SCRIPT, "writing the script with ElevenLabs audio tags")
+        self.notify(Stage.SCRIPT, "writing the script with audio tags")
         script = await write_script(
             self.llm, selection, day=self.options.day, settings=self.settings
         )
@@ -270,10 +270,11 @@ class EpisodeRun:
         if self.workspace.has(VOICE) and not self.options.fresh:
             voice = self.workspace.load(VOICE, Voice)
         else:
-            self.notify(Stage.VOICE, "choosing an ElevenLabs voice via Aixy")
+            self.notify(Stage.VOICE, "choosing a host voice through Aixy")
             voice = await choose_voice(self.llm, tools, self.settings)
             self.workspace.save(VOICE, voice)
-        self.notify(Stage.VOICE, f"generating speech with {self.settings.tts_model}")
+        model = self.settings.tts_model or "the discovered provider's default model"
+        self.notify(Stage.VOICE, f"generating speech with {model}")
         manifest = await synthesize(
             tools,
             script,

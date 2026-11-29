@@ -5,10 +5,12 @@ import pytest
 from daily_podcast.config import Settings
 from daily_podcast.models import Script, ScriptSegment
 from daily_podcast.pipeline import voice
-from tests.conftest import FakeTools
+from tests.conftest import GENERATE_ACTION, STATUS, FakeTools
 
 SETTINGS = Settings(tts_chunk_chars=400)
 VOICE = voice.Voice(voice_id="V1", name="Lucía")
+#: Nothing is pinned: the model is whatever the discovered action offers first.
+MODEL = voice.model_for_action(GENERATE_ACTION, SETTINGS) or ""
 
 
 def script(text: str = "Hola, esto es el boletín de hoy.") -> Script:
@@ -27,14 +29,14 @@ async def test_a_saved_job_is_polled_instead_of_generating_again(tmp_path):
     """Interrupted after the paid start: the rerun must poll the saved job, not pay again."""
     tools = FakeTools()
     text = script().segments[0].text
-    print_ = voice.fingerprint(text, voice_id="V1", model_id=SETTINGS.tts_model)
+    print_ = voice.fingerprint(text, voice_id="V1", model_id=MODEL)
     voice.save_jobs(
         tmp_path / "jobs.json",
         {1: voice.SpeechJob(index=1, fingerprint=print_, flow_id="OLD", session_ids=["SX"])},
     )
     await voice.synthesize(tools, script(), VOICE, audio_dir=tmp_path, settings=SETTINGS)
     assert tools.generations() == 0
-    status_calls = [a for n, a in tools.calls if n == voice.RUN_STATUS]
+    status_calls = [a for n, a in tools.calls if n == STATUS]
     assert status_calls == [{"flow_id": "OLD", "session_ids": ["SX"]}]
 
 

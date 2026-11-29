@@ -20,9 +20,9 @@
     "AIXY_MODEL": "aixy/podcast-agent",
     "PODCAST_NAME": "AI Daily Podcast",
     "CONTAINER_INSTANCE": "basic",
-    // "tinyfish", "exa", … leave empty to let Aixy's discovery choose the connected connector.
+    // Both empty: Aixy's discovery picks the connected provider that serves each capability.
     "AIXY_WEB_PROVIDER": "",
-    "AIXY_TTS_PROVIDER": "elevenlabs"
+    "AIXY_TTS_PROVIDER": ""
   },
   "containers": [
     {

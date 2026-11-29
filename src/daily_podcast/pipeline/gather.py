@@ -188,7 +188,7 @@ async def web_scope(tools: AixyTools, pinned: str | None = None) -> frozenset[st
     providers = await web_providers(tools)
     if not providers:
         raise AixyToolError(
-            "Aixy offers no web tools to this account: connect a web connector (Exa, TinyFish…) "
+            "Aixy offers no web tools to this account: connect a provider that can read the web "
             "in Aixy, or pin one with AIXY_WEB_PROVIDER."
         )
     return providers

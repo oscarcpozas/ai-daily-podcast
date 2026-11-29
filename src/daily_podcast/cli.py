@@ -20,6 +20,7 @@ from daily_podcast.aixy import AixyInferenceError, AixyLLM, AixyTools
 from daily_podcast.aixy.capabilities import is_interactive, web_actions
 from daily_podcast.config import ConfigError, Settings
 from daily_podcast.errors import PodcastError
+from daily_podcast.pipeline.voice import discover_speech_action
 from daily_podcast.runner import EpisodeRun, RunOptions, Stage
 from daily_podcast.sources import load_sources
 
@@ -211,11 +212,12 @@ def doctor(
             try:
                 async with AixyTools(settings) as tools:
                     check("Aixy MCP", True, ", ".join(tools.helpers))
-                    connected = {
-                        c.get("name", ""): bool(c.get("connected"))
-                        for c in await tools.connections()
-                    }
-                    check("connector ElevenLabs", connected.get("ElevenLabs", False))
+                    try:
+                        speech = await discover_speech_action(tools, settings)
+                    except PodcastError as exc:
+                        check("speech capability", False, str(exc))
+                    else:
+                        check("speech capability", True, f"Aixy picked {speech.name}")
                     try:
                         actions = await web_actions(tools)
                     except PodcastError as exc:
@@ -229,7 +231,7 @@ def doctor(
                         check(
                             "web tools",
                             bool(readable),
-                            found or "connect one (Exa, TinyFish…) or check AIXY_WEB_PROVIDER",
+                            found or "connect a web-reading provider or check AIXY_WEB_PROVIDER",
                         )
             except (PodcastError, OSError) as exc:
                 check("Aixy MCP", False, str(exc))

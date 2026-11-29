@@ -141,37 +141,62 @@ async def test_a_missing_web_connector_says_how_to_fix_it():
         await web_scope(GatewayFake())
 
 
-# --- resolving an action the code knows by name -----------------------------------------------
+# --- resolving a capability, with no tool name assumed -----------------------------------------
 
 
-async def test_resolve_action_prefers_the_known_name():
-    tools = GatewayFake(described=("elevenlabs.creative_list_voices",))
-    name = await resolve_action(
-        tools, ("elevenlabs.creative_list_voices",), query="voices", provider="elevenlabs"
+async def test_resolve_action_returns_whatever_discovery_chose():
+    tools = GatewayFake(actions=[Action("acme.speak", "Generate speech audio")])
+    action = await resolve_action(tools, query="speech", intent=("speech",))
+    assert action.name == "acme.speak"
+
+
+async def test_resolve_action_skips_neighbours_that_do_the_opposite():
+    """The index ranks speech-to-text next to generation; only the capability words decide."""
+    tools = GatewayFake(
+        actions=[
+            Action("acme.transcribe", "Transcribe speech audio to text"),
+            Action("acme.speak", "Generate speech audio from text"),
+        ]
     )
-    assert name == "elevenlabs.creative_list_voices"
-    assert not any(call[0] == SEARCH for call in tools.calls)
-
-
-async def test_resolve_action_falls_back_to_what_the_connector_exposes():
-    tools = GatewayFake(actions=[Action("other.generate"), Action("elevenlabs.text_to_speech")])
-    name = await resolve_action(
-        tools, ("elevenlabs.creative_generate_speech",), query="speech", provider="elevenlabs"
+    action = await resolve_action(
+        tools, query="speech", intent=("speech",), exclude=("transcribe",)
     )
-    assert name == "elevenlabs.text_to_speech"
+    assert action.name == "acme.speak"
+
+
+async def test_resolve_action_only_uses_the_pinned_provider():
+    tools = GatewayFake(actions=[Action("other.speak", "Generate speech audio")])
+    with pytest.raises(AixyToolError, match="from acme"):
+        await resolve_action(tools, query="speech", provider="acme", intent=("speech",))
+
+
+async def test_resolve_action_ignores_semantic_noise_from_other_providers():
+    """A narrated walkthrough is not speech generation, however close the embedding is."""
+    tools = GatewayFake(
+        search_by_query={
+            "generate speech audio": [Action("miro.create_boardcast", "A narrated walkthrough")],
+            "text to speech": [Action("acme.speak", "Generate speech audio")],
+        }
+    )
+    action = await resolve_action(
+        tools,
+        query="generate speech audio",
+        fallback_queries=("text to speech",),
+        intent=("speech", "audio"),
+    )
+    # The neighbour mentions neither capability word, so the fallback query decides.
+    assert action.name == "acme.speak"
 
 
 async def test_resolve_action_falls_back_to_shorter_queries_when_the_index_drifted():
     """The primary phrasing can stop matching the catalog's search index at any time."""
-    tools = GatewayFake(search_by_query={"speech": [Action("elevenlabs.creative_generate_speech")]})
-    name = await resolve_action(
+    tools = GatewayFake(search_by_query={"speech": [Action("acme.speak", "Generate speech")]})
+    action = await resolve_action(
         tools,
-        ("elevenlabs.creative_generate_speech",),
         query="generate speech audio from a text prompt with a voice",
-        provider="elevenlabs",
         fallback_queries=("text to speech", "speech"),
     )
-    assert name == "elevenlabs.creative_generate_speech"
+    assert action.name == "acme.speak"
     queries = [call[1]["query"] for call in tools.calls if call[0] == SEARCH]
     assert queries == [
         "generate speech audio from a text prompt with a voice",
@@ -181,5 +206,5 @@ async def test_resolve_action_falls_back_to_shorter_queries_when_the_index_drift
 
 
 async def test_resolve_action_fails_with_an_actionable_message():
-    with pytest.raises(AixyToolError, match="no action"):
-        await resolve_action(GatewayFake(), ("a.b",), query="speech")
+    with pytest.raises(AixyToolError, match="unavailable"):
+        await resolve_action(GatewayFake(), query="speech")

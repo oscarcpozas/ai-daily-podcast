@@ -10,8 +10,8 @@ server.
 
 ```
 sources.toml ─► gather ─► classify ─► select ─► script ─► voice ─► publish
-               (web tools   (sentiment,  (dedupe,   (ElevenLabs  (ElevenLabs   (mp3 + show
-                via Aixy)    category)    balance)   v3 tags)     via Aixy)      notes)
+               (web tools   (sentiment,  (dedupe,   (audio      (speech       (mp3 + show
+                via Aixy)    category)    balance)   tags)       via Aixy)      notes)
 ```
 
 | Stage    | What it does                                                            | Reached through Aixy                        |
@@ -19,8 +19,8 @@ sources.toml ─► gather ─► classify ─► select ─► script ─► vo
 | gather   | One agent per trusted source reads its front page, extracts and classifies articles | MCP → whichever web connector is connected  |
 | classify | Category, sentiment and relevance the researcher did not set            | inference → `aixy/podcast-agent`            |
 | select   | Merges the same event across sources and balances topics; `--editorial` adds an agent | deterministic, no model call by default     |
-| script   | Writes the episode with ElevenLabs v3 audio tags                        | inference → `aixy/podcast-agent`            |
-| voice    | Picks a Spanish voice, then generates the speech chunk by chunk         | MCP → ElevenLabs creative API               |
+| script   | Writes the episode with inline audio tags                               | inference → `aixy/podcast-agent`            |
+| voice    | Picks a Spanish voice, then generates the speech chunk by chunk         | MCP → whichever speech provider is connected |
 | publish  | Joins the chunks with the intro, masters the mp3, writes show notes     | local (ffmpeg)                              |
 
 ## Why Aixy
@@ -30,12 +30,15 @@ The agent asks Aixy for three things and nothing else:
 - **One routing model.** The code requests `aixy/podcast-agent`, a virtual route in Aixy that
   decides which underlying models answer. Changing those models is configured in Aixy, not in
   this code.
-- **Connectors without provider credentials in the code.** A web connector and ElevenLabs are
-  connected once in Aixy. The agent discovers their actions over MCP at runtime and runs them
-  through Aixy's `aixy_execute_tool`. There is no provider SDK and no provider key here.
-- **No connector is hardcoded.** The code asks Aixy which connected provider can read a web page
-  or search the web, and works with the answer: swap Exa for TinyFish (or anything else) in Aixy
-  and the next run uses it. `AIXY_WEB_PROVIDER` only pins one when an account has several.
+- **Connectors without provider credentials in the code.** The connectors are connected once in
+  Aixy. The agent discovers their actions over MCP at runtime and runs them through Aixy's
+  `aixy_execute_tool`. There is no provider SDK and no provider key here.
+- **No connector is hardcoded — for anything.** Each stage describes a capability: read a web
+  page, list voices, generate speech, poll a job. Aixy's discovery picks the connected provider
+  that serves it. Swap the web reader or the speech provider in Aixy and the next run uses it,
+  with no code change and no redeploy. The speech model and the argument names are inferred from
+  the discovered action's own schema, so nothing in the repo says which provider answered.
+  `AIXY_WEB_PROVIDER` / `AIXY_TTS_PROVIDER` only pin one when an account has several.
 - **Visibility per run.** Each run prints its Aixy session id, the number of model calls and the
   tokens used, broken down by routed model, and records them in `run.json`.
 
@@ -43,8 +46,8 @@ The agent asks Aixy for three things and nothing else:
 
 - Python 3.12 and [uv](https://docs.astral.sh/uv/)
 - [ffmpeg](https://ffmpeg.org/) for mastering: `brew install ffmpeg`
-- An Aixy account with a project key (for the routing model), a personal MCP token, and
-  connectors: one that can read the web (Exa, TinyFish…) and ElevenLabs
+- An Aixy account with a project key (for the routing model), a personal MCP token, and two
+  connectors: one that can read the web and one that can generate speech
 
 ## Quick start
 
@@ -80,8 +83,8 @@ Speech is the one stage that spends credits, so it is handled conservatively:
   other text or another voice is never reused.
 - `--fresh` redoes every stage, including the script and the voice choice. The model rewrites the
   script, so expect new audio and new credits. `--regenerate-audio` discards the saved audio and
-  jobs and generates them again for the *same* script, for example after an ElevenLabs outage.
-- If ElevenLabs reports a job as failed, it is dropped from `jobs.json` and the next run
+  jobs and generates them again for the *same* script, for example after a provider outage.
+- If the provider reports a job as failed, it is dropped from `jobs.json` and the next run
   generates that chunk again.
 
 ## Run it on Cloudflare
@@ -104,9 +107,11 @@ Pieces, costs and known limits: [`deploy/cloudflare/README.md`](deploy/cloudflar
   `link_pattern` regex that article URLs must match. `{today}` and `{today_compact}` are replaced
   with the episode date.
 - **`.env`**: credentials and overrides. See [`.env.example`](.env.example) for every variable.
-  `AIXY_WEB_PROVIDER` pins the connector that reads the web; leave it empty and Aixy's discovery
-  picks whichever one is connected. `AIXY_TTS_PROVIDER` names the connector that serves speech
-  (default `elevenlabs`). The file wins over exported variables: a stale
+  `AIXY_WEB_PROVIDER` and `AIXY_TTS_PROVIDER` pin the connectors that read the web and serve
+  speech; leave them empty and Aixy's discovery picks whichever connected provider serves each
+  capability. `SPEECH_VOICE_ID` pins a voice (otherwise an agent chooses one) and `SPEECH_MODEL`
+  pins a speech model (otherwise the discovered action's own default is used). The file wins
+  over exported variables: a stale
   `export AIXY_API_KEY=...` from another project no longer shadows it, and `doctor` prints which
   source each credential came from.
 

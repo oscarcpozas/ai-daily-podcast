@@ -54,7 +54,7 @@ _SPACES = re.compile(r"[ \t]+")
 
 
 def sanitize_for_tts(text: str) -> str:
-    """Make model output safe for ElevenLabs v3: audio tags yes, SSML and Markdown no."""
+    """Make model output safe to speak: audio tags yes, SSML and Markdown no."""
     text = _SSML_BREAK.sub(" [short pause] ", text)
     text = _HTML_TAG.sub("", text)
     text = _MARKDOWN.sub("", text)
