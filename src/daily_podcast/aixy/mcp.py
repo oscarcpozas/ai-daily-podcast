@@ -30,6 +30,8 @@ from daily_podcast.errors import PodcastError
 SEARCH = "aixy_search_tools"
 EXECUTE = "aixy_execute_tool"
 CONNECTIONS = "aixy_connections"
+SKILLS = "aixy_skills"
+MAX_SKILL_DOCUMENT_BYTES = 100_000
 
 _URL = re.compile(r"https?://[^\s\"'<>)\]]+")
 _SCHEMA_KEYS = ("inputSchema", "input_schema")
@@ -48,6 +50,10 @@ log = logging.getLogger(__name__)
 class AixyToolError(PodcastError):
     """The MCP gateway failed a request (protocol error, auth, discovery unavailable…)."""
 
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
+
 
 @dataclass(frozen=True)
 class Action:
@@ -60,6 +66,25 @@ class Action:
     @property
     def provider(self) -> str:
         return self.name.split(".", 1)[0] if "." in self.name else ""
+
+
+@dataclass(frozen=True)
+class SkillDocument:
+    """One bounded text document returned by ``aixy_skills``.
+
+    The root response stores ``SKILL.md`` in ``instructions`` and lists its files. A reference
+    document has a ``path`` and the file's UTF-8 text in ``content``. Skill text is never logged.
+    """
+
+    name: str
+    version: str
+    content: str
+    path: str | None = None
+    files: tuple[str, ...] = ()
+
+    @property
+    def size(self) -> int:
+        return len(self.content.encode("utf-8"))
 
 
 @dataclass
@@ -230,8 +255,19 @@ class AixyTools:
         try:
             result = await self._session.call_tool(name, arguments)
         except _TRANSPORT_ERRORS as exc:
+            if name == SKILLS:
+                raise AixyToolError(
+                    "aixy_skills request failed [skill_request_failed]. Check AIXY_MCP_TOKEN "
+                    "and the Aixy MCP connection.",
+                    transient=_is_transient(_describe(exc)),
+                ) from None
             raise AixyToolError(f"{name} failed: {_describe(exc)}") from exc
         if not isinstance(result, types.CallToolResult):
+            if name == SKILLS:
+                raise AixyToolError(
+                    "aixy_skills returned an unsupported response [skill_response_invalid]. "
+                    "Check the published package under Agents → Skills."
+                )
             raise AixyToolError(f"{name} returned an unsupported result: {type(result).__name__}")
         return ToolOutput.from_result(result)
 
@@ -248,7 +284,12 @@ class AixyTools:
             try:
                 out = await self._call_once(name, arguments)
             except AixyToolError as exc:
-                if delay is None or not _is_transient(str(exc), execute=refusal_only):
+                transient = (
+                    exc.transient
+                    if name == SKILLS
+                    else _is_transient(str(exc), execute=refusal_only)
+                )
+                if delay is None or not transient:
                     raise
                 message = str(exc)
             else:
@@ -256,7 +297,11 @@ class AixyTools:
                 if delay is None or not transient:
                     return out
                 message = out.text
-            log.info("Aixy is not ready for %s (%s); retrying in %ss", name, message, delay)
+            if name == SKILLS:
+                # Skill replies can contain private editorial text; never put them in logs.
+                log.info("Aixy is not ready for %s; retrying in %ss", name, delay)
+            else:
+                log.info("Aixy is not ready for %s (%s); retrying in %ss", name, message, delay)
             await asyncio.sleep(delay)
         raise AssertionError("unreachable")
 
@@ -290,6 +335,104 @@ class AixyTools:
                 self._described[name] = action
                 return action
         raise AixyToolError(f"Action {name!r} was not found in the Aixy catalog")
+
+    async def aixy_skills(self, name: str, *, path: str | None = None) -> SkillDocument:
+        """Load and validate one remote skill document without exposing its text in errors."""
+        arguments: dict[str, Any] = {"name": name}
+        if path is not None:
+            arguments["path"] = path
+        out = await self.call_helper(SKILLS, arguments)
+        if out.is_error:
+            raise AixyToolError(
+                "Aixy could not load the skill [skill_helper_failed]. Check PODCAST_SKILL and "
+                "make sure the skill is available to this MCP token under Agents → Skills."
+            )
+        if out.structured is not None:
+            data = out.structured
+        else:
+            try:
+                data = json.loads(out.text)
+            except ValueError:
+                raise AixyToolError(
+                    "Aixy returned malformed JSON for the skill [skill_malformed_json]; the "
+                    "skill was not loaded. Check the published package under Agents → Skills."
+                ) from None
+        if not isinstance(data, dict):
+            raise AixyToolError(
+                "Aixy returned a non-object skill document [skill_invalid_document]. Check the "
+                "published package under Agents → Skills."
+            )
+
+        def required_text(field_name: str, *, nonempty: bool = False) -> str:
+            value = data.get(field_name)
+            if not isinstance(value, str) or (nonempty and not value.strip()):
+                raise AixyToolError(
+                    f"Aixy skill document is missing a valid {field_name!r} field "
+                    "[skill_invalid_document]; the skill was not loaded. Check the published "
+                    "package under Agents → Skills."
+                )
+            return value
+
+        def bounded_content(value: str) -> str:
+            # Limit the document itself, not JSON quoting/UTF-8 escape overhead around it.
+            try:
+                size = len(value.encode("utf-8"))
+            except UnicodeEncodeError:
+                raise AixyToolError(
+                    "Aixy returned invalid Unicode skill text [skill_invalid_text]. Replace it "
+                    "with UTF-8 text under Agents → Skills and publish a new version."
+                ) from None
+            if size > MAX_SKILL_DOCUMENT_BYTES:
+                raise AixyToolError(
+                    f"Aixy skill document exceeds the {MAX_SKILL_DOCUMENT_BYTES} bytes document "
+                    "limit [skill_document_too_large]; shorten it in Agents → Skills and publish "
+                    "a new version."
+                )
+            return value
+
+        document_name = required_text("name", nonempty=True)
+        version = required_text("version", nonempty=True)
+        if document_name != name:
+            raise AixyToolError(
+                "Aixy returned a different skill document [skill_identity_mismatch]. Check "
+                "PODCAST_SKILL and reload the published package under Agents → Skills."
+            )
+        if path is None:
+            instructions = bounded_content(required_text("instructions"))
+            raw_files = data.get("files")
+            if not isinstance(raw_files, list):
+                raise AixyToolError(
+                    "Aixy skill document is missing a valid 'files' field "
+                    "[skill_invalid_document]. Check the published package under Agents → Skills."
+                )
+            files: list[str] = []
+            for item in raw_files:
+                file_path = item.get("path") if isinstance(item, dict) else None
+                if not isinstance(file_path, str) or not file_path:
+                    raise AixyToolError(
+                        "Aixy skill document has an invalid 'files' entry "
+                        "[skill_invalid_document]. Check the package under Agents → Skills."
+                    )
+                files.append(file_path)
+            return SkillDocument(document_name, version, instructions, files=tuple(files))
+
+        document_path = required_text("path", nonempty=True)
+        if document_path != path:
+            raise AixyToolError(
+                "Aixy returned a different skill document [skill_identity_mismatch]. Check "
+                "PODCAST_SKILL and reload the published package under Agents → Skills."
+            )
+        if data.get("encoding", "utf-8") != "utf-8":
+            raise AixyToolError(
+                "Aixy skill reference is not UTF-8 text [skill_invalid_text]; replace it with "
+                "a text reference under Agents → Skills."
+            )
+        return SkillDocument(
+            document_name,
+            version,
+            bounded_content(required_text("content")),
+            path=document_path,
+        )
 
     async def execute(self, name: str, arguments: dict[str, Any]) -> ToolOutput:
         return await self.call_helper(EXECUTE, {"name": name, "arguments": arguments})

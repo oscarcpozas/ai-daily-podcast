@@ -9,7 +9,7 @@ import logging
 from daily_podcast.aixy import AixyLLM, LLMOutputError
 from daily_podcast.aixy.llm import AixyInferenceError
 from daily_podcast.models import Article, ArticleSet, Classification, Story, StorySet
-from daily_podcast.prompts import render
+from daily_podcast.skill import ProductionSkill
 
 log = logging.getLogger(__name__)
 
@@ -27,13 +27,19 @@ def _article_payload(article: Article) -> str:
     )
 
 
-async def classify(llm: AixyLLM, articles: ArticleSet, *, concurrency: int) -> StorySet:
+async def classify(
+    llm: AixyLLM,
+    articles: ArticleSet,
+    *,
+    concurrency: int,
+    instructions: ProductionSkill,
+) -> StorySet:
     """Classify every article — but only the ones the researcher did not classify while reading.
 
     The researcher already reads the full article, so it classifies for free; this stage is the
     fallback (and the legacy path for checkpoints written before that existed).
     """
-    system = render("classify")
+    system = instructions.prompt("classify")
     semaphore = asyncio.Semaphore(concurrency)
     pending = [a for a in articles.articles if a.classification is None]
 

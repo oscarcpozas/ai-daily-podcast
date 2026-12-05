@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from daily_podcast.aixy.mcp import Action, ToolOutput
+from tests.skill_fixtures import SkillDocuments
 
 # A provider nobody has heard of, on purpose: the pipeline must run on whatever Aixy's discovery
 # returns. Naming a real connector here would re-introduce the assumption under test.
@@ -31,14 +32,15 @@ STATUS_ACTION = Action(STATUS, "Check the status of a running speech generation 
 VOICES_ACTION = Action(VOICES, "List the available text-to-speech voices")
 
 
-class FakeTools:
-    """Stands in for AixyTools: records every call and answers like a speech provider through Aixy.
+class FakeTools(SkillDocuments):
+    """Stands in for AixyTools: remote skills plus a fake speech provider through Aixy.
 
     ``search`` mimics Aixy's semantic search: each capability query returns the matching action,
     whatever its provider is called.
     """
 
-    def __init__(self, *, fail_status=False):
+    def __init__(self, *, fail_status=False, **skill_options):
+        super().__init__(**skill_options)
         self.calls = []  # [(action, arguments)]
         self.fail_status = fail_status
         self._flow = 0

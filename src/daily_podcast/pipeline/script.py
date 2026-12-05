@@ -8,7 +8,7 @@ from datetime import date
 from daily_podcast.aixy import AixyLLM
 from daily_podcast.config import Settings
 from daily_podcast.models import Script, ScriptSegment, Selection, Story
-from daily_podcast.prompts import render
+from daily_podcast.skill import ProductionSkill
 from daily_podcast.textutil import sanitize_for_tts, spanish_date
 
 WORDS_PER_STORY = 110
@@ -48,12 +48,17 @@ def clean_script(script: Script) -> Script:
 
 
 async def write_script(
-    llm: AixyLLM, selection: Selection, *, day: date, settings: Settings
+    llm: AixyLLM,
+    selection: Selection,
+    *,
+    day: date,
+    settings: Settings,
+    instructions: ProductionSkill,
 ) -> Script:
     story_count = len(selection.stories) + (1 if selection.good_news else 0)
-    system = render(
+    system = instructions.prompt(
         "script",
-        show_name=settings.show_name,
+        show_name=instructions.show_name(settings.show_name),
         today=spanish_date(day),
         segment_chars=min(settings.tts_chunk_chars, 1500),
         target_words=WORDS_OVERHEAD + WORDS_PER_STORY * story_count,

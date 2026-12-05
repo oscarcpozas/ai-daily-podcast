@@ -12,6 +12,7 @@ from daily_podcast.errors import PodcastError
 DEFAULT_BASE_URL = "https://api.aixy-gateway.com/v1"
 DEFAULT_MCP_URL = "https://api.aixy-gateway.com/mcp"
 DEFAULT_MODEL = "aixy/podcast-agent"
+DEFAULT_SKILL = "daily-podcast-production"
 
 
 class ConfigError(PodcastError):
@@ -33,7 +34,8 @@ class Settings:
     tts_model: str | None = None
     """Pin the speech model. Empty: the discovered action's own default or first offered model."""
     tts_chunk_chars: int = 4500
-    show_name: str = "AI Daily Podcast"
+    skill_name: str = DEFAULT_SKILL
+    show_name: str | None = None
     sources_file: Path = Path("sources.toml")
     output_dir: Path = Path("out")
     concurrency: int = 5
@@ -74,7 +76,8 @@ class Settings:
             voice_id=get("SPEECH_VOICE_ID") or get("ELEVENLABS_VOICE_ID"),
             tts_model=get("SPEECH_MODEL") or get("ELEVENLABS_MODEL"),
             tts_chunk_chars=get_int("TTS_CHUNK_CHARS", 4500, minimum=200),
-            show_name=get("PODCAST_NAME") or "AI Daily Podcast",
+            skill_name=get("PODCAST_SKILL") or DEFAULT_SKILL,
+            show_name=get("PODCAST_NAME"),
             sources_file=Path(get("PODCAST_SOURCES") or "sources.toml"),
             output_dir=Path(get("PODCAST_OUTPUT_DIR") or "out"),
             max_tokens=(

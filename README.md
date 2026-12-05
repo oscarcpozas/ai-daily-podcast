@@ -25,11 +25,14 @@ sources.toml ─► gather ─► classify ─► select ─► script ─► vo
 
 ## Why Aixy
 
-The agent asks Aixy for three things and nothing else:
+The agent asks Aixy for four things and nothing else:
 
 - **One routing model.** The code requests `aixy/podcast-agent`, a virtual route in Aixy that
   decides which underlying models answer. Changing those models is configured in Aixy, not in
   this code.
+- **The production skill.** Model-stage instructions, the show name and the show-notes template
+  come from `daily-podcast-production` through Aixy's `aixy_skills` MCP helper. There is no local
+  prompt or presentation fallback; a new published version is picked up by the next CLI invocation.
 - **Connectors without provider credentials in the code.** The connectors are connected once in
   Aixy. The agent discovers their actions over MCP at runtime and runs them through Aixy's
   `aixy_execute_tool`. There is no provider SDK and no provider key here.
@@ -46,8 +49,9 @@ The agent asks Aixy for three things and nothing else:
 
 - Python 3.12 and [uv](https://docs.astral.sh/uv/)
 - [ffmpeg](https://ffmpeg.org/) for mastering: `brew install ffmpeg`
-- An Aixy account with a project key (for the routing model), a personal MCP token, and two
-  connectors: one that can read the web and one that can generate speech
+- An Aixy account with a project key (for the routing model), a personal MCP token, the
+  `daily-podcast-production` skill under **Agents → Skills**, and two connectors: one that can
+  read the web and one that can generate speech
 
 ## Quick start
 
@@ -96,8 +100,9 @@ image and deploys a Worker whose Cron Trigger produces an episode every morning:
 drives the pipeline stage by stage, each stage with its own retries, and the audio ends up in R2.
 
 The pipeline runs unmodified inside a Container, because ffmpeg and the Aixy SDKs need a real
-Python runtime (Python Workers run on Pyodide). Add the two Aixy secrets, edit `sources.toml`, and
-it is your own show about whatever you point it at.
+Python runtime (Python Workers run on Pyodide). Add the two Aixy secrets, make the production skill
+available under **Agents → Skills**, edit `sources.toml`, and it is your own show about whatever
+you point it at.
 
 Pieces, costs and known limits: [`deploy/cloudflare/README.md`](deploy/cloudflare/README.md).
 
@@ -114,6 +119,30 @@ Pieces, costs and known limits: [`deploy/cloudflare/README.md`](deploy/cloudflar
   over exported variables: a stale
   `export AIXY_API_KEY=...` from another project no longer shadows it, and `doctor` prints which
   source each credential came from.
+
+### Remote production skill
+
+Edit and publish `daily-podcast-production` in the Aixy dashboard under **Agents → Skills**. MCP is
+read-only here: it loads the published package but does not create versions or write edits. Each
+new CLI invocation fetches the current package, so instruction changes need no repository
+deployment.
+
+The package has a root `SKILL.md` plus seven references:
+
+- `references/show.json` — show metadata; its `name` is the default show name.
+- `references/gather.md`, `classify.md`, `editorial.md`, `script.md` and `voice.md` — model-stage
+  system prompts. Root instructions are prepended to each one.
+- `references/publish.md` — the complete show-notes `string.Template` output template. Root
+  instructions are not added to this listener-facing output.
+
+`PODCAST_SKILL` selects another published skill; `PODCAST_NAME` is optional and overrides
+`show.json` only when explicitly set. The local prompt-template directory has been removed: a
+missing or malformed remote package fails the run instead of silently using stale instructions.
+Version consistency and caching are scoped to one CLI invocation, which reuses one version for all
+the work it performs. Each Cloudflare Workflow stage starts a separate CLI invocation, so a newly
+published version is picked up by the next invocation; there is no workflow-wide version pin.
+A completed episode whose mastered audio and show notes are both checkpointed can be reused
+without opening MCP.
 
 ### Routing model targets
 
@@ -132,10 +161,10 @@ whether a run can finish:
 
 ```
 src/daily_podcast/
-  aixy/        LLM client, MCP client (discovery, execution, retries), capability discovery
-               and the tool-use agent loop
-  pipeline/    one module per stage
-  prompts/     the prompts, as Markdown templates
+  aixy/        LLM client, MCP client (discovery, execution, retries, skill loading),
+               capability discovery and the tool-use agent loop
+  pipeline/    one module per stage; pipeline mechanics, not editorial instructions
+  skill.py     validates and renders the remote production instruction set
   runner.py    wires the stages and checkpoints them
   cli.py       the `daily-podcast` command
 assets/        intro jingle
