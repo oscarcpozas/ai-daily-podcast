@@ -18,7 +18,8 @@
     // The routing model that serves every stage. Point its targets at non-reasoning models
     // (qwen-flash, claude-haiku) or the run dies with 502 — see the README.
     "AIXY_MODEL": "aixy/podcast-agent",
-    "PODCAST_NAME": "AI Daily Podcast",
+    // The remote skill owns the show name; PODCAST_NAME is only an explicit override.
+    "PODCAST_SKILL": "daily-podcast-production",
     "CONTAINER_INSTANCE": "basic",
     // Both empty: Aixy's discovery picks the connected provider that serves each capability.
     "AIXY_WEB_PROVIDER": "",

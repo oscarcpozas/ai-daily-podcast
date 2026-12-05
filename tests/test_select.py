@@ -6,8 +6,15 @@ from daily_podcast.aixy import LLMOutputError
 from daily_podcast.config import Settings
 from daily_podcast.models import Article, Category, Classification, Sentiment, Story, StorySet
 from daily_podcast.pipeline.select import RUNNING_ORDER, editorial_pass, runners_up, select
+from daily_podcast.skill import ProductionSkill
+from tests.skill_fixtures import ROOT_INSTRUCTIONS, SKILL_NAME, SkillDocuments
 
 DAY = date(2026, 11, 25)
+
+
+@pytest.fixture
+async def instructions() -> ProductionSkill:
+    return await ProductionSkill.load(SkillDocuments(), SKILL_NAME)
 
 
 class EditorFake:
@@ -16,9 +23,11 @@ class EditorFake:
     def __init__(self, choice: object) -> None:
         self.choice = choice
         self.calls = 0
+        self.systems: list[str] = []
 
     async def complete_json(self, *, system, user, schema, attempts=2, max_tokens=None):
         self.calls += 1
+        self.systems.append(system)
         if isinstance(self.choice, Exception):
             raise self.choice
         return schema.model_validate(self.choice)
@@ -117,7 +126,7 @@ async def test_runners_up_are_the_best_stories_that_did_not_make_the_cut():
     assert set(urls).isdisjoint({s.article.url for s in selection.stories})
 
 
-async def test_the_editor_may_reorder_and_swap_in_an_alternate():
+async def test_the_editor_may_reorder_and_swap_in_an_alternate(instructions):
     selection, stories = _lineup()
     editor = EditorFake(
         {
@@ -127,24 +136,40 @@ async def test_the_editor_may_reorder_and_swap_in_an_alternate():
         }
     )
     result = await editorial_pass(
-        editor, selection, alternates=runners_up(stories, selection), day=DAY, settings=Settings()
+        editor,
+        selection,
+        alternates=runners_up(stories, selection),
+        day=DAY,
+        settings=Settings(),
+        instructions=instructions,
     )
     assert [s.article.url for s in result.stories] == ["https://x/3", "https://x/5", "https://x/1"]
     assert result.good_news is not None and result.good_news.article.url == "https://x/4"
     assert editor.calls == 1
+    assert editor.systems[0].startswith(ROOT_INSTRUCTIONS)
+    assert "REMOTE EDITORIAL: Bitácora" in editor.systems[0]
 
 
-async def test_unknown_urls_are_ignored_and_a_non_positive_closer_is_refused():
+async def test_unknown_urls_are_ignored_and_a_non_positive_closer_is_refused(instructions):
     selection, _ = _lineup()
     editor = EditorFake(
         {"order": ["https://x/2", "https://invented/x"], "good_news": "https://x/2"}
     )
-    result = await editorial_pass(editor, selection, alternates=[], day=DAY, settings=Settings())
+    result = await editorial_pass(
+        editor,
+        selection,
+        alternates=[],
+        day=DAY,
+        settings=Settings(),
+        instructions=instructions,
+    )
     assert [s.article.url for s in result.stories] == ["https://x/2"]
     assert result.good_news is None  # it airs in the body, and it is not positive either
 
 
-async def test_a_broken_or_empty_editorial_choice_falls_back_to_the_deterministic_lineup():
+async def test_a_broken_or_empty_editorial_choice_falls_back_to_the_deterministic_lineup(
+    instructions,
+):
     selection, stories = _lineup()
     for broken in (
         LLMOutputError("no JSON"),
@@ -158,16 +183,22 @@ async def test_a_broken_or_empty_editorial_choice_falls_back_to_the_deterministi
             alternates=runners_up(stories, selection),
             day=DAY,
             settings=Settings(),
+            instructions=instructions,
         )
         assert result == selection
 
 
 @pytest.mark.parametrize("sentiment", [Sentiment.NEUTRAL, Sentiment.NEGATIVE])
-async def test_the_closer_must_be_good_news(sentiment):
+async def test_the_closer_must_be_good_news(sentiment, instructions):
     selection, _ = _lineup()
     downer = story("Mala noticia", url="https://x/9", sentiment=sentiment, relevance=4)
     editor = EditorFake({"order": ["https://x/1", "https://x/2"], "good_news": "https://x/9"})
     result = await editorial_pass(
-        editor, selection, alternates=[downer], day=DAY, settings=Settings()
+        editor,
+        selection,
+        alternates=[downer],
+        day=DAY,
+        settings=Settings(),
+        instructions=instructions,
     )
     assert result.good_news is None

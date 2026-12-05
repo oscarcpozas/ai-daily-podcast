@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from daily_podcast.aixy import AixyInferenceError, AixyLLM, LLMOutputError
 from daily_podcast.config import Settings
 from daily_podcast.models import Category, Selection, Sentiment, Story, StorySet
-from daily_podcast.prompts import render
+from daily_podcast.skill import ProductionSkill
 from daily_podcast.textutil import spanish_date, title_similarity
 
 log = logging.getLogger(__name__)
@@ -152,11 +152,15 @@ async def editorial_pass(
     alternates: list[Story],
     day: date,
     settings: Settings,
+    instructions: ProductionSkill,
 ) -> Selection:
-    """One editorial eye over the deterministic lineup. Falls back to it on any failure."""
+    """One editorial eye over the deterministic lineup. Falls back to it on model failure."""
+    system = instructions.prompt(
+        "editorial", show_name=instructions.show_name(settings.show_name), today=spanish_date(day)
+    )
     try:
         choice = await llm.complete_json(
-            system=render("editorial", show_name=settings.show_name, today=spanish_date(day)),
+            system=system,
             user=editorial_brief(selection, alternates),
             schema=EditorialChoice,
             max_tokens=1200,

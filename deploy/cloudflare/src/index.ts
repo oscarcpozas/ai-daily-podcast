@@ -43,6 +43,7 @@ export interface Env {
   AIXY_WEB_PROVIDER?: string;
   AIXY_TTS_PROVIDER?: string;
   CONTAINER_INSTANCE?: InstanceType;
+  PODCAST_SKILL?: string;
   PODCAST_NAME?: string;
 }
 
@@ -99,7 +100,9 @@ export class PodcastContainer extends DurableObject<Env> {
           AIXY_MODEL: this.env.AIXY_MODEL ?? "aixy/podcast-agent",
           AIXY_WEB_PROVIDER: this.env.AIXY_WEB_PROVIDER ?? "",
           AIXY_TTS_PROVIDER: this.env.AIXY_TTS_PROVIDER ?? "",
-          PODCAST_NAME: this.env.PODCAST_NAME ?? "AI Daily Podcast",
+          PODCAST_SKILL: this.env.PODCAST_SKILL ?? "",
+          // Empty leaves the default to the remote skill's show.json.
+          PODCAST_NAME: this.env.PODCAST_NAME ?? "",
           PODCAST_OUTPUT_DIR: "/data/out",
         },
       });
@@ -230,7 +233,7 @@ export default {
       });
     }
 
-    const name = env.PODCAST_NAME ?? "AI Daily Podcast";
+    const name = env.PODCAST_NAME ?? "Daily podcast";
     return new Response(
       `<!doctype html><meta charset="utf-8"><title>${name}</title>
        <h1>${name}</h1>
