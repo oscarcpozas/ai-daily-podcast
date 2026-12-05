@@ -2,16 +2,65 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from daily_podcast.aixy.mcp import Action, AixyToolError
+from daily_podcast.aixy.mcp import EXECUTE, Action, AixyToolError, ToolOutput
 from daily_podcast.config import Settings
 from daily_podcast.models import Script, ScriptSegment
 from daily_podcast.pipeline import voice
-from tests.conftest import GENERATE, GENERATE_ACTION, STATUS_ACTION, FakeTools
+from tests.conftest import (
+    GENERATE,
+    GENERATE_ACTION,
+    STATUS_ACTION,
+    VOICES,
+    VOICES_ACTION,
+    FakeTools,
+)
+from tests.test_agent_loop import ScriptedLLM, call
+from tests.test_capabilities import GatewayFake
 
 SCRIPT = Script(title="t", segments=[ScriptSegment(kind="intro", text="Hola, boletín de hoy.")])
 VOICE = voice.Voice(voice_id="V1")
+
+
+async def test_voice_selection_rejects_an_id_the_provider_did_not_list():
+    class VoiceGateway(GatewayFake):
+        async def call_helper(self, name, arguments):
+            if name == EXECUTE:
+                self.calls.append((name, arguments))
+                assert arguments["name"] == VOICES
+                return ToolOutput(
+                    texts=[
+                        json.dumps(
+                            {"voices": [{"voice_id": "listed-voice", "name": "Listed host"}]}
+                        )
+                    ]
+                )
+            return await super().call_helper(name, arguments)
+
+    tools = VoiceGateway(
+        search_by_query={
+            voice.GENERATE_QUERY: [GENERATE_ACTION],
+            voice.VOICES_QUERY: [VOICES_ACTION],
+            "list voices": [VOICES_ACTION],
+        }
+    )
+    llm = ScriptedLLM(
+        call(EXECUTE, {"name": VOICES, "arguments": {"languages": ["es"]}}),
+        call("choose_voice", {"voice_id": "invented-voice", "name": "Invented"}),
+        call("choose_voice", {"voice_id": "listed-voice", "name": "Listed host"}),
+    )
+
+    selected = await voice.choose_voice(llm, tools, Settings(tool_result_max_chars=10))
+
+    assert selected.voice_id == "listed-voice"
+    assert selected.catalog_verified is True
+    correction = llm.messages[2][-1]["content"]
+    assert correction.startswith("ERROR:")
+    assert "invented-voice" in correction
+    assert [call_[0] for call_ in tools.calls if call_[0] == EXECUTE] == [EXECUTE]
 
 
 def test_the_model_is_inferred_from_the_discovered_action_not_from_a_default():

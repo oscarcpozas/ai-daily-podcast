@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from daily_podcast.aixy.mcp import EXECUTE, SEARCH, AixyToolError, AixyTools
+from daily_podcast.aixy.mcp import EXECUTE, SEARCH, AixyToolError, AixyTools, ToolOutput
 from daily_podcast.errors import PodcastError
 from daily_podcast.textutil import truncate
 
@@ -137,6 +137,7 @@ def gateway_tools(
     max_chars: int,
     allowed_actions: set[str] | None = None,
     refuse: tuple[str, ...] = (),
+    observe: Callable[[str, ToolOutput], None] | None = None,
 ) -> list[LocalTool]:
     """Expose Aixy's discovery and execution helpers to the model, pinned to a provider scope.
 
@@ -175,6 +176,8 @@ def gateway_tools(
             out = await tools.call_helper(EXECUTE, arguments)
         except AixyToolError as exc:
             raise ToolInputError(str(exc)) from exc
+        if observe is not None:
+            observe(name, out)
         text = truncate(out.text, max_chars)
         return f"ERROR: {text}" if out.is_error else text
 

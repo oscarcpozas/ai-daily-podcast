@@ -86,6 +86,8 @@ class Voice(BaseModel):
     voice_id: str
     name: str = ""
     reason: str = ""
+    # Legacy checkpoints predate catalog verification and must be selected again before paying.
+    catalog_verified: bool = False
 
 
 class SpeechJob(BaseModel):
@@ -141,12 +143,23 @@ async def choose_voice(llm: AixyLLM, tools: AixyTools, settings: Settings) -> Vo
         intent=("voice",),
     )
     list_voices = list_voices_action.name
+    listed_voice_ids: set[str] = set()
+
+    def observe_listing(name: str, output: ToolOutput) -> None:
+        if name == list_voices and not output.is_error:
+            listed_voice_ids.update(voice_ids_from_listing(output))
 
     async def submit(arguments: dict[str, Any]) -> Voice:
         try:
-            return Voice.model_validate(arguments)
+            candidate = Voice.model_validate(arguments)
         except ValueError as exc:
             raise ToolInputError(str(exc)) from exc
+        if candidate.voice_id not in listed_voice_ids:
+            raise ToolInputError(
+                f"Voice ID {candidate.voice_id!r} was not returned by {list_voices}. "
+                "Run the voice-listing action and choose an exact ID from its response."
+            )
+        return candidate.model_copy(update={"catalog_verified": True})
 
     return await run_agent(
         llm,
@@ -158,6 +171,7 @@ async def choose_voice(llm: AixyLLM, tools: AixyTools, settings: Settings) -> Vo
                 provider=provider,
                 max_chars=settings.tool_result_max_chars,
                 allowed_actions={list_voices},
+                observe=observe_listing,
             ),
             LocalTool(
                 "choose_voice",
@@ -181,6 +195,25 @@ def _payload(output: ToolOutput) -> Any:
         return json.loads(output.text)
     except json.JSONDecodeError:
         return None
+
+
+def voice_ids_from_listing(output: ToolOutput) -> set[str]:
+    """Every voice ID in a successful listing, including nested and paginated response shapes."""
+    found: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "voice_id" and isinstance(value, str) and value:
+                    found.add(value)
+                else:
+                    walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(_payload(output))
+    return found
 
 
 def find_key(data: Any, key: str) -> Any:
@@ -311,6 +344,13 @@ def _has_audio(path: Path) -> bool:
     return path.is_file() and path.stat().st_size > 0
 
 
+def has_paid_audio_state(audio_dir: Path) -> bool:
+    """Whether saved jobs or nonempty audio parts require the original voice to resume them."""
+    return bool(load_jobs(audio_dir / "jobs.json")) or any(
+        _has_audio(part) for part in audio_dir.glob("part-*.mp3")
+    )
+
+
 def reset_audio(audio_dir: Path) -> int:
     """Forget generated audio and saved jobs so the next run generates it again (spends credits)."""
     removed = 0
@@ -382,6 +422,7 @@ async def synthesize(
     *,
     audio_dir: Path,
     settings: Settings,
+    allow_new: bool = True,
 ) -> AudioManifest:
     # Aixy ties execution to actions selected by discovery in the same MCP session. Which
     # provider serves speech is Aixy's decision, not a name written here.
@@ -426,6 +467,12 @@ async def synthesize(
             else:
                 job = jobs.get(index)
                 if job is None or job.fingerprint != print_:
+                    if not allow_new:
+                        raise VoiceError(
+                            f"Legacy audio is resume-only, but chunk {index} needs a new paid "
+                            "generation. Inspect the saved jobs and audio, or rerun with "
+                            "--regenerate-audio to reset them explicitly."
+                        )
                     arguments = speech_arguments(
                         generate_action,
                         text=text,

@@ -23,7 +23,13 @@ from daily_podcast.pipeline.gather import gather
 from daily_podcast.pipeline.publish import master_episode, show_notes
 from daily_podcast.pipeline.script import write_script
 from daily_podcast.pipeline.select import editorial_pass, runners_up, select
-from daily_podcast.pipeline.voice import Voice, choose_voice, reset_audio, synthesize
+from daily_podcast.pipeline.voice import (
+    Voice,
+    choose_voice,
+    has_paid_audio_state,
+    reset_audio,
+    synthesize,
+)
 from daily_podcast.sources import load_sources
 from daily_podcast.workspace import Workspace
 
@@ -267,9 +273,22 @@ class EpisodeRun:
         if self.options.regenerate_audio:
             removed = reset_audio(self.workspace.audio_dir)
             self.notify(Stage.VOICE, f"discarded {removed} saved audio files; generating again")
-        if self.workspace.has(VOICE) and not self.options.fresh:
-            voice = self.workspace.load(VOICE, Voice)
-        else:
+        voice = (
+            self.workspace.load(VOICE, Voice)
+            if self.workspace.has(VOICE) and not self.options.fresh
+            else None
+        )
+        legacy_resume = False
+        if voice is not None and not voice.catalog_verified:
+            if has_paid_audio_state(self.workspace.audio_dir):
+                legacy_resume = True
+                self.notify(Stage.VOICE, "resuming paid audio with the original voice")
+            elif voice.voice_id != self.settings.voice_id:
+                self.notify(
+                    Stage.VOICE, "the saved voice predates catalog validation; choosing again"
+                )
+                voice = None
+        if voice is None:
             self.notify(Stage.VOICE, "choosing a host voice through Aixy")
             voice = await choose_voice(self.llm, tools, self.settings)
             self.workspace.save(VOICE, voice)
@@ -281,6 +300,7 @@ class EpisodeRun:
             voice,
             audio_dir=self.workspace.audio_dir,
             settings=self.settings,
+            allow_new=not legacy_resume,
         )
         self.workspace.save(Workspace.AUDIO_MANIFEST, manifest)
         return {"chunks": len(manifest.chunks), "voice": voice.name or voice.voice_id}
