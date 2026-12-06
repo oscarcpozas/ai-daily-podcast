@@ -56,12 +56,14 @@ Everything that makes it *this* show is configuration, not code:
 - **`sources.toml`** — the sites to read, with an optional `link_pattern` regex. Add yours
   (a newspaper, a subreddit mirror, a blog index, a company newsroom) and the researcher adapts:
   it discovers the web connector through Aixy and reads what it finds.
-- **`src/daily_podcast/prompts/`** — the voice of the show: `gather.md`, `classify.md`,
-  `select.md`, `script.md`, `editorial.md`.
-- **`vars` in `wrangler.jsonc`** — `PODCAST_NAME`, `AIXY_MODEL`, `AIXY_WEB_PROVIDER`,
-  `AIXY_TTS_PROVIDER`, `CONTAINER_INSTANCE`, and the cron expression.
+- **Aixy → Agents → Skills** — edit and publish `daily-podcast-production`: the root guidance,
+  model-stage references, `show.json` and the show-notes template. MCP reads the package but never
+  writes it. There is no local prompt-template directory or fallback.
+- **`vars` in `wrangler.jsonc`** — `PODCAST_SKILL`, optional `PODCAST_NAME` override, `AIXY_MODEL`,
+  `AIXY_WEB_PROVIDER`, `AIXY_TTS_PROVIDER`, `CONTAINER_INSTANCE`, and the cron expression.
 - **Aixy side** — the routing model's targets, the connected web connector and the TTS connector.
-  The pipeline names capabilities, never providers.
+  The pipeline names capabilities, never providers. The show name comes from the remote
+  `references/show.json` unless `PODCAST_NAME` is explicitly set.
 
 ## What it costs
 

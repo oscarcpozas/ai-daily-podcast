@@ -40,7 +40,7 @@ from daily_podcast.aixy.mcp import Action
 from daily_podcast.config import Settings
 from daily_podcast.errors import CheckpointError, PodcastError
 from daily_podcast.models import AudioChunk, AudioManifest, Script
-from daily_podcast.prompts import render
+from daily_podcast.skill import ProductionSkill
 from daily_podcast.textutil import pack_chunks
 from daily_podcast.workspace import atomic_write
 
@@ -129,7 +129,13 @@ async def discover_speech_action(tools: AixyTools, settings: Settings) -> Action
     )
 
 
-async def choose_voice(llm: AixyLLM, tools: AixyTools, settings: Settings) -> Voice:
+async def choose_voice(
+    llm: AixyLLM,
+    tools: AixyTools,
+    settings: Settings,
+    *,
+    instructions: ProductionSkill,
+) -> Voice:
     if settings.voice_id:
         return Voice(voice_id=settings.voice_id, reason="SPEECH_VOICE_ID")
     # The voice must belong to whoever will speak it: discover the generator first.
@@ -163,7 +169,7 @@ async def choose_voice(llm: AixyLLM, tools: AixyTools, settings: Settings) -> Vo
 
     return await run_agent(
         llm,
-        system=render("voice", show_name=settings.show_name),
+        system=instructions.prompt("voice", show_name=instructions.show_name(settings.show_name)),
         user="Choose the host voice for today's episode.",
         tools=[
             *gateway_tools(

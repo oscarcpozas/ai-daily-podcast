@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 import pytest
 
 from daily_podcast.config import ConfigError, Settings
 from daily_podcast.models import Category, Classification, Sentiment, Source
-from daily_podcast.pipeline.gather import _accept_articles, _same_site
+from daily_podcast.pipeline.gather import _accept_articles, _same_site, gather_source
+from daily_podcast.skill import ProductionSkill
+from tests.skill_fixtures import ROOT_INSTRUCTIONS, SKILL_NAME, SkillDocuments
+from tests.test_capabilities import GatewayFake
 
 DAY = date(2026, 11, 20)
 RTVE = Source(
@@ -39,6 +43,26 @@ def test_a_non_integer_is_rejected():
 def test_the_web_provider_is_optional_and_discovered_by_default():
     assert Settings.from_env({}).web_provider is None
     assert Settings.from_env({"AIXY_WEB_PROVIDER": "exa"}).web_provider == "exa"
+
+
+def test_the_remote_skill_is_configurable_and_the_show_name_has_no_local_default():
+    settings = Settings.from_env({})
+    assert settings.skill_name == "daily-podcast-production"
+    assert settings.show_name is None
+
+    configured = Settings.from_env({"PODCAST_SKILL": "another-skill", "PODCAST_NAME": "Explicit"})
+    assert configured.skill_name == "another-skill"
+    assert configured.show_name == "Explicit"
+
+
+def test_cloudflare_does_not_inject_a_local_show_name_or_hide_the_skill_setting():
+    root = Path(__file__).parents[1]
+    worker = (root / "deploy/cloudflare/src/index.ts").read_text()
+    wrangler = (root / "wrangler.jsonc").read_text()
+
+    assert 'PODCAST_NAME: this.env.PODCAST_NAME ?? ""' in worker
+    assert 'PODCAST_SKILL: this.env.PODCAST_SKILL ?? ""' in worker
+    assert '"PODCAST_NAME":' not in wrangler
 
 
 def test_the_speech_provider_and_model_are_discovered_unless_pinned():
@@ -136,3 +160,26 @@ def test_max_tokens_is_optional_and_validated(monkeypatch):
     monkeypatch.setenv("AIXY_MAX_TOKENS", "lots")
     with pytest.raises(ConfigError, match="AIXY_MAX_TOKENS"):
         Settings.from_env()
+
+
+async def test_gather_uses_the_remote_reference_and_runtime_placeholders(monkeypatch):
+    instructions = await ProductionSkill.load(SkillDocuments(), SKILL_NAME)
+    captured = {}
+
+    async def fake_run_agent(llm, *, system, user, tools, max_steps):
+        captured["system"] = system
+        return []
+
+    monkeypatch.setattr("daily_podcast.pipeline.gather.run_agent", fake_run_agent)
+    await gather_source(
+        None,
+        GatewayFake(),
+        OPEN,
+        day=DAY,
+        max_chars=1000,
+        providers=frozenset({"acme"}),
+        instructions=instructions,
+    )
+
+    assert captured["system"].startswith(ROOT_INSTRUCTIONS)
+    assert "REMOTE GATHER: max 8 on 2026-11-20" in captured["system"]

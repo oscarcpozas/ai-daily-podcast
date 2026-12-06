@@ -21,7 +21,7 @@ from daily_podcast.aixy.capabilities import INTERACTIVE, web_providers
 from daily_podcast.aixy.llm import AixyInferenceError
 from daily_podcast.aixy.mcp import AixyToolError
 from daily_podcast.models import Article, ArticleSet, Classification, Source
-from daily_podcast.prompts import render
+from daily_podcast.skill import ProductionSkill
 from daily_podcast.textutil import spanish_date
 
 log = logging.getLogger(__name__)
@@ -129,8 +129,14 @@ async def gather_source(
     day: date,
     max_chars: int,
     providers: frozenset[str],
+    instructions: ProductionSkill,
+    system: str | None = None,
 ) -> list[Article]:
     pattern = source.pattern_for(day)
+    if system is None:
+        system = instructions.prompt(
+            "gather", max_articles=source.max_articles, today=day.isoformat()
+        )
 
     async def submit(arguments: dict[str, Any]) -> list[Article]:
         accepted, rejected = _accept_articles(source, day, arguments)
@@ -170,7 +176,7 @@ async def gather_source(
     )
     return await run_agent(
         llm,
-        system=render("gather", max_articles=source.max_articles, today=day.isoformat()),
+        system=system,
         user=user,
         tools=tools_for_agent,
         max_steps=16,
@@ -202,6 +208,7 @@ async def gather(
     day: date,
     max_chars: int,
     concurrency: int,
+    instructions: ProductionSkill,
     web_provider: str | None = None,
 ) -> ArticleSet:
     providers = await web_scope(tools, web_provider)
@@ -209,10 +216,20 @@ async def gather(
     semaphore = asyncio.Semaphore(concurrency)
 
     async def one(source: Source) -> list[Article]:
+        system = instructions.prompt(
+            "gather", max_articles=source.max_articles, today=day.isoformat()
+        )
         async with semaphore:
             try:
                 articles = await gather_source(
-                    llm, tools, source, day=day, max_chars=max_chars, providers=providers
+                    llm,
+                    tools,
+                    source,
+                    day=day,
+                    max_chars=max_chars,
+                    providers=providers,
+                    instructions=instructions,
+                    system=system,
                 )
             except (AgentError, AixyInferenceError, AixyToolError) as exc:
                 log.warning("%s: skipped (%s)", source.name, exc)

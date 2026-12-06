@@ -30,6 +30,7 @@ from daily_podcast.pipeline.voice import (
     reset_audio,
     synthesize,
 )
+from daily_podcast.skill import ProductionSkill
 from daily_podcast.sources import load_sources
 from daily_podcast.workspace import Workspace
 
@@ -114,6 +115,7 @@ class EpisodeRun:
         )
         self._llm = llm
         self._tools = tools
+        self._instructions: ProductionSkill | None = None
         self._stack: AsyncExitStack | None = None
 
     @property
@@ -154,6 +156,13 @@ class EpisodeRun:
             self._tools = await self._stack.enter_async_context(AixyTools(self.settings))
         return self._tools
 
+    async def _instruction_set(self) -> ProductionSkill:
+        """Load one consistent remote version per run, only when a stage needs instructions."""
+        if self._instructions is None:
+            tools = await self._tools_session()
+            self._instructions = await ProductionSkill.load(tools, self.settings.skill_name)
+        return self._instructions
+
     async def _timed(self, stage: Stage, step: Callable[[], Any]) -> None:
         started = time.monotonic()
         detail = await step()
@@ -185,6 +194,7 @@ class EpisodeRun:
             wanted = {name.lower() for name in self.options.sources_filter}
             sources = [s for s in sources if s.name.lower() in wanted]
         self.notify(Stage.GATHER, f"reading {len(sources)} sources through Aixy")
+        instructions = await self._instruction_set()
         tools = await self._tools_session()
         articles = await gather(
             self.llm,
@@ -193,6 +203,7 @@ class EpisodeRun:
             day=self.options.day,
             max_chars=self.settings.tool_result_max_chars,
             concurrency=self.settings.concurrency,
+            instructions=instructions,
             web_provider=self.settings.web_provider,
         )
         if not articles.articles:
@@ -204,8 +215,14 @@ class EpisodeRun:
         if self._cached(Stage.CLASSIFY, Workspace.STORIES):
             return None
         articles = self.workspace.load(Workspace.ARTICLES, ArticleSet)
+        instructions = await self._instruction_set()
         self.notify(Stage.CLASSIFY, f"classifying {len(articles.articles)} articles")
-        stories = await classify(self.llm, articles, concurrency=self.settings.concurrency)
+        stories = await classify(
+            self.llm,
+            articles,
+            concurrency=self.settings.concurrency,
+            instructions=instructions,
+        )
         if not stories.stories:
             raise EmptyEpisodeError("No article could be classified")
         self.workspace.save(Workspace.STORIES, stories)
@@ -223,6 +240,7 @@ class EpisodeRun:
         if not selection.stories:
             raise EmptyEpisodeError("No story passed the editorial selection")
         if self.options.editorial:
+            instructions = await self._instruction_set()
             self.notify(Stage.SELECT, "an editorial agent is reviewing the lineup")
             selection = await editorial_pass(
                 self.llm,
@@ -230,6 +248,7 @@ class EpisodeRun:
                 alternates=runners_up(stories, selection),
                 day=self.options.day,
                 settings=self.settings,
+                instructions=instructions,
             )
         if self._selection_changed(selection):
             # Script and audio were written for another lineup: drop them so they are redone.
@@ -254,12 +273,19 @@ class EpisodeRun:
         if self._cached(Stage.SCRIPT, Workspace.SCRIPT):
             return None
         selection = self.workspace.load(Workspace.SELECTION, Selection)
+        instructions = await self._instruction_set()
         self.notify(Stage.SCRIPT, "writing the script with audio tags")
         script = await write_script(
-            self.llm, selection, day=self.options.day, settings=self.settings
+            self.llm,
+            selection,
+            day=self.options.day,
+            settings=self.settings,
+            instructions=instructions,
         )
         self.workspace.save(Workspace.SCRIPT, script)
         self.workspace.write_text(Workspace.SCRIPT_TEXT, script.as_text() + "\n")
+        # Published artifacts present the old script; saved paid audio remains fingerprint-safe.
+        self.workspace.discard(Workspace.EPISODE, Workspace.SHOW_NOTES)
         self.report.outputs["script"] = str(self.workspace.path(Workspace.SCRIPT_TEXT))
         return {"segments": len(script.segments), "characters": len(script.as_text())}
 
@@ -268,6 +294,7 @@ class EpisodeRun:
             Stage.VOICE, Workspace.AUDIO_MANIFEST
         ):
             return None
+        instructions = await self._instruction_set()
         tools = await self._tools_session()
         script = self.workspace.load(Workspace.SCRIPT, Script)
         if self.options.regenerate_audio:
@@ -290,7 +317,7 @@ class EpisodeRun:
                 voice = None
         if voice is None:
             self.notify(Stage.VOICE, "choosing a host voice through Aixy")
-            voice = await choose_voice(self.llm, tools, self.settings)
+            voice = await choose_voice(self.llm, tools, self.settings, instructions=instructions)
             self.workspace.save(VOICE, voice)
         model = self.settings.tts_model or "the discovered provider's default model"
         self.notify(Stage.VOICE, f"generating speech with {model}")
@@ -303,22 +330,53 @@ class EpisodeRun:
             allow_new=not legacy_resume,
         )
         self.workspace.save(Workspace.AUDIO_MANIFEST, manifest)
+        # Notes still match the unchanged script, but the mastered audio no longer matches.
+        self.workspace.discard(Workspace.EPISODE)
         return {"chunks": len(manifest.chunks), "voice": voice.name or voice.voice_id}
 
     async def _publish(self) -> dict[str, Any] | None:
-        manifest = self.workspace.load(Workspace.AUDIO_MANIFEST, AudioManifest)
-        script = self.workspace.load(Workspace.SCRIPT, Script)
-        selection = self.workspace.load(Workspace.SELECTION, Selection)
-        episode = master_episode(
-            manifest,
-            audio_dir=self.workspace.audio_dir,
-            target=self.workspace.path(Workspace.EPISODE),
-            intro=self.options.intro,
-        )
-        notes = self.workspace.write_text(
-            Workspace.SHOW_NOTES,
-            show_notes(script, selection, day=self.options.day, show_name=self.settings.show_name),
-        )
+        episode_path = self.workspace.path(Workspace.EPISODE)
+        notes_path = self.workspace.path(Workspace.SHOW_NOTES)
+        reuse_episode = not self.options.fresh and self.workspace.has(Workspace.EPISODE)
+        reuse_notes = not self.options.fresh and self.workspace.has(Workspace.SHOW_NOTES)
+        if reuse_episode and reuse_notes:
+            # A completed run is fully offline: no MCP connection merely to reload instructions.
+            self.report.stages[Stage.PUBLISH] = {"status": "cached"}
+            self.report.outputs.update(
+                {"episode": str(episode_path), "show_notes": str(notes_path)}
+            )
+            self.notify(Stage.PUBLISH, "reusing the mastered episode and show notes")
+            return None
+
+        # Only regenerating notes needs the remote publish template. Remastering alone can reuse
+        # the existing listener-facing notes without opening MCP.
+        instructions = None if reuse_notes else await self._instruction_set()
+        if reuse_episode:
+            episode = episode_path
+        else:
+            manifest = self.workspace.load(Workspace.AUDIO_MANIFEST, AudioManifest)
+            episode = master_episode(
+                manifest,
+                audio_dir=self.workspace.audio_dir,
+                target=episode_path,
+                intro=self.options.intro,
+            )
+        if reuse_notes:
+            notes = notes_path
+        else:
+            assert instructions is not None
+            script = self.workspace.load(Workspace.SCRIPT, Script)
+            selection = self.workspace.load(Workspace.SELECTION, Selection)
+            notes = self.workspace.write_text(
+                Workspace.SHOW_NOTES,
+                show_notes(
+                    script,
+                    selection,
+                    day=self.options.day,
+                    settings=self.settings,
+                    instructions=instructions,
+                ),
+            )
         self.report.outputs.update({"episode": str(episode), "show_notes": str(notes)})
         self.notify(Stage.PUBLISH, f"episode ready: {episode}")
         return None

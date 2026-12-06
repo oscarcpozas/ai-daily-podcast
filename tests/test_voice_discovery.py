@@ -10,6 +10,7 @@ from daily_podcast.aixy.mcp import EXECUTE, Action, AixyToolError, ToolOutput
 from daily_podcast.config import Settings
 from daily_podcast.models import Script, ScriptSegment
 from daily_podcast.pipeline import voice
+from daily_podcast.skill import ProductionSkill
 from tests.conftest import (
     GENERATE,
     GENERATE_ACTION,
@@ -18,6 +19,7 @@ from tests.conftest import (
     VOICES_ACTION,
     FakeTools,
 )
+from tests.skill_fixtures import ROOT_INSTRUCTIONS, SKILL_NAME, SkillDocuments
 from tests.test_agent_loop import ScriptedLLM, call
 from tests.test_capabilities import GatewayFake
 
@@ -53,9 +55,14 @@ async def test_voice_selection_rejects_an_id_the_provider_did_not_list():
         call("choose_voice", {"voice_id": "listed-voice", "name": "Listed host"}),
     )
 
-    selected = await voice.choose_voice(llm, tools, Settings(tool_result_max_chars=10))
+    instructions = await ProductionSkill.load(SkillDocuments(), SKILL_NAME)
+    selected = await voice.choose_voice(
+        llm, tools, Settings(tool_result_max_chars=10), instructions=instructions
+    )
 
     assert selected.voice_id == "listed-voice"
+    assert llm.messages[0][0]["content"].startswith(ROOT_INSTRUCTIONS)
+    assert "REMOTE VOICE: choose the host for Bitácora" in llm.messages[0][0]["content"]
     assert selected.catalog_verified is True
     correction = llm.messages[2][-1]["content"]
     assert correction.startswith("ERROR:")

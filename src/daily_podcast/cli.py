@@ -126,7 +126,8 @@ def run(
         console.print(f"[bold cyan]{stage.value:>8}[/] {message}")
 
     console.rule(
-        f"[bold]{settings.show_name}[/] · {episode_day.isoformat()} · model {settings.model}"
+        f"[bold]{settings.show_name or 'Daily podcast'}[/] · "
+        f"{episode_day.isoformat()} · model {settings.model}"
     )
     episode = EpisodeRun(settings, options, notify=notify)
     try:
